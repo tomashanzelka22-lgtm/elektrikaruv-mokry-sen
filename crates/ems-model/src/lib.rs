@@ -532,6 +532,8 @@ impl Motor {
             q_mvar: p_mw * (1.0 - c * c).sqrt() / c,
             conn: LoadConn::Wye,
             znacka: None,
+            // v simulaci dne běží motor po celý den
+            profil: Profil::Konstantni,
         }
     }
 }
