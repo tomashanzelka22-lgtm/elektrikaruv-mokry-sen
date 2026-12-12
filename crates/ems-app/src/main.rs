@@ -6,6 +6,7 @@ mod history;
 mod library_picker;
 mod logic;
 mod multiline;
+mod selektivita_okno;
 mod symbols;
 mod tools;
 mod view;
@@ -94,6 +95,8 @@ struct App {
     /// Otevřené okno „Vlastní součástka“.
     vlastni_okno: Option<Formular>,
     vlastni_chyba: Option<String>,
+    /// Větev, jejíž okno selektivity je otevřené.
+    selektivita_okno: Option<usize>,
     new_un_kv: f64,
     new_len_m: f64,
     history: History<Network>,
@@ -151,6 +154,7 @@ impl App {
             vlastni_s: None,
             vlastni_z: None,
             vlastni_okno: None,
+            selektivita_okno: None,
             vlastni_chyba: None,
             new_un_kv: 0.4,
             new_len_m: 50.0,
@@ -895,6 +899,7 @@ impl eframe::App for App {
             self.edit_open = false;
         }
         self.lf_warnings_window(ctx);
+        selektivita_okno::okno(ctx, &mut self.selektivita_okno, &self.net, self.sc.as_ref());
         match vlastni_okno::okno(ctx, &mut self.vlastni_okno, &mut self.vlastni_chyba) {
             vlastni_okno::Vysledek::Nic => {}
             vlastni_okno::Vysledek::Zavrit => {
@@ -1611,6 +1616,9 @@ impl App {
         }
         if let Some(m) = navrh_msg {
             self.status = m;
+        }
+        if self.net.branches[k].protection.is_some() && ui.button("Selektivita").on_hover_text("Graf t–I ochran na cestě k napájení").clicked() {
+            self.selektivita_okno = Some(k);
         }
 
         if let Some(r) = self.lf.as_ref().map(|r| &r.branches[k]) {

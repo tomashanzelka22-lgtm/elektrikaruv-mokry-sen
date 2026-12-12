@@ -10,6 +10,7 @@ use num_complex::Complex64 as C64;
 pub mod dimenzovani;
 pub mod feasibility;
 pub mod loadflow;
+pub mod selektivita;
 pub mod phase;
 pub mod shortcircuit;
 pub use feasibility::{solve_phase_checked, LfReport};
