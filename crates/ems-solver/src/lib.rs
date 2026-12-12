@@ -11,6 +11,7 @@ pub mod dimenzovani;
 pub mod feasibility;
 pub mod kompenzace;
 pub mod loadflow;
+pub mod selektivita;
 pub mod phase;
 pub mod shortcircuit;
 pub use feasibility::{solve_phase_checked, LfReport};
