@@ -1,0 +1,116 @@
+// Vestavěná knihovna zdrojů a kompenzace.
+// Všechny hodnoty jsou TYPICKÉ (overeno: false): názvy řad a rozsah výkonů odpovídají
+// běžné nabídce výrobců, přesné parametry je nutné ověřit v katalogu výrobce.
+//
+// zdroje: jednotlivé položky (nazev, p_mw, s_mva) nebo řady s výkony:
+//   vykony_kw  - činné výkony [kW]; s = p / cos_phi (cos_phi nezadán = 1,0)
+//   vykony_kva - zdánlivé výkony [kVA]; p = s * cos_phi (dieselagregáty cos φ 0,8)
+//   faze 1 nebo 3 (nezadáno = 3), un_kv = jmenovité napětí přípojky [kV].
+// kompenzace: jednotlivé položky (nazev, q_mvar) nebo řady vykony_kvar (kladná čísla):
+//   znaménko se doplní podle druhu (baterie/kondenzátor záporné = kapacitní dodávka,
+//   tlumivka kladná = induktivní odběr).
+(
+    zdroje: [
+        // ---------------- FV střídače
+        (vyrobce: "Fronius", rada: "Primo", druh: "FV střídač", faze: 1, un_kv: 0.23, vykony_kw: [3.0, 3.5, 3.6, 4.0, 4.6, 5.0, 6.0, 8.2], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "Fronius", rada: "Symo", druh: "FV střídač", faze: 3, un_kv: 0.4, vykony_kw: [10.0, 12.5, 15.0, 17.5, 20.0], overeno: true, zdroj: "https://www.fronius.com/en/help-center/solar-energy/products/solar-inverters/snapinverter-symo-primo-eco-/symo-advanced/symo-advanced-20-0-3-m (3~NPE 400/230 V, 20 kW = 20 kVA; modely 10.0-20.0-3-M)"),
+        (vyrobce: "Fronius", rada: "Symo 3.0-8.2", druh: "FV střídač", faze: 3, un_kv: 0.4, vykony_kw: [3.0, 3.7, 4.5, 5.0, 6.0, 7.0, 8.2], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "Fronius", rada: "Tauro / Tauro ECO", druh: "FV střídač", faze: 3, un_kv: 0.4, vykony_kw: [50.0, 99.0, 100.0], overeno: true, zdroj: "https://www.fronius.com/en/help-center/solar-energy/products/solar-inverters/tauro/tauro/tauro-50-3-d ; https://www.fronius.com/da/denmark/solar-energy/installers-partners/technical-data/all-products/inverters/fronius-tauro-eco/tauro-eco-100-3-p (3~ 400/230 V, P = S)"),
+        (vyrobce: "SMA", rada: "Sunny Boy", druh: "FV střídač", faze: 1, un_kv: 0.23, vykony_kw: [1.5, 2.0, 2.5, 3.0, 3.6, 4.0, 5.0, 6.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "SMA", rada: "Sunny Tripower", druh: "FV střídač", faze: 3, un_kv: 0.4, vykony_kw: [3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 15.0, 20.0, 25.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "SMA", rada: "Sunny Tripower CORE1", druh: "FV střídač", faze: 3, un_kv: 0.4, vykony_kw: [50.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "SMA", rada: "Sunny Highpower PEAK3", druh: "FV střídač", faze: 3, un_kv: 0.4, vykony_kw: [150.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "Huawei", rada: "SUN2000 KTL-M1", druh: "FV střídač", faze: 3, un_kv: 0.4, vykony_kw: [3.0, 4.0, 5.0, 6.0, 8.0, 10.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "Huawei", rada: "SUN2000 KTL", druh: "FV střídač", faze: 3, un_kv: 0.4, vykony_kw: [30.0, 36.0, 40.0, 50.0, 60.0, 70.0, 100.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "GoodWe", rada: "ET hybrid", druh: "FV střídač", faze: 3, un_kv: 0.4, vykony_kw: [5.0, 8.0, 10.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "GoodWe", rada: "SMT", druh: "FV střídač", faze: 3, un_kv: 0.4, vykony_kw: [25.0, 30.0, 33.0, 36.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "Solax", rada: "X3-Hybrid", druh: "FV střídač", faze: 3, un_kv: 0.4, vykony_kw: [5.0, 6.0, 8.0, 10.0, 12.0, 15.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "SolarEdge", rada: "SE…K 1f", druh: "FV střídač", faze: 1, un_kv: 0.23, vykony_kw: [3.0, 4.0, 5.0, 6.0, 8.0, 10.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "SolarEdge", rada: "SE…K 3f", druh: "FV střídač", faze: 3, un_kv: 0.4, vykony_kw: [10.0, 15.0, 17.0, 25.0, 33.3, 40.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "Sungrow", rada: "SG…RT", druh: "FV střídač", faze: 3, un_kv: 0.4, vykony_kw: [5.0, 6.0, 8.0, 10.0, 12.0, 15.0, 17.0, 20.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "Sungrow", rada: "SG…CX", druh: "FV střídač", faze: 3, un_kv: 0.4, vykony_kw: [30.0, 33.0, 40.0, 50.0, 70.0, 75.0, 110.0], zdroj: "nedohledáno v katalogu"),
+
+        // ---------------- Bateriové střídače a hybridy
+        (vyrobce: "Victron", rada: "MultiPlus-II 48", druh: "Bateriový střídač", faze: 1, un_kv: 0.23, cos_phi: 0.8, vykony_kva: [3.0, 5.0, 8.0, 10.0, 15.0], overeno: true, zdroj: "https://www.victronenergy.com/upload/documents/Datasheet-MultiPlus-II-inverter-charger-EN.pdf (P = 0,8 S při 25 °C: 3/5/8/10/15 kVA)"),
+        (vyrobce: "Victron", rada: "Quattro 48", druh: "Bateriový střídač", faze: 1, un_kv: 0.23, cos_phi: 0.8, vykony_kva: [5.0, 8.0, 10.0, 15.0], overeno: true, zdroj: "https://www.victronenergy.com/upload/documents/Datasheet-Quattro-3kVA-15kVA-EN.pdf (P = 0,8 S při 25 °C)"),
+        (vyrobce: "SMA", nazev: "SMA Sunny Island 4.4M", rada: "Sunny Island", druh: "Bateriový střídač", faze: 1, un_kv: 0.23, p_mw: 0.0033, s_mva: 0.0044, zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "SMA", nazev: "SMA Sunny Island 6.0H", rada: "Sunny Island", druh: "Bateriový střídač", faze: 1, un_kv: 0.23, p_mw: 0.0046, s_mva: 0.006, zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "SMA", nazev: "SMA Sunny Island 8.0H", rada: "Sunny Island", druh: "Bateriový střídač", faze: 1, un_kv: 0.23, p_mw: 0.006, s_mva: 0.008, zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "Huawei", rada: "SUN2000 L1 (hybrid pro LUNA2000)", druh: "Bateriový střídač", faze: 1, un_kv: 0.23, vykony_kw: [3.0, 3.68, 4.0, 4.6, 5.0, 6.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "Fronius", rada: "GEN24 Plus", druh: "Bateriový střídač", faze: 3, un_kv: 0.4, vykony_kw: [3.0, 4.0, 5.0, 6.0, 8.0, 10.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "Sungrow", rada: "SH…RT", druh: "Bateriový střídač", faze: 3, un_kv: 0.4, vykony_kw: [5.0, 6.0, 8.0, 10.0], zdroj: "nedohledáno v katalogu"),
+
+        // ---------------- Dieselagregáty (0,4 kV, cos φ 0,8, p = 0,8 S)
+        (vyrobce: "Caterpillar", rada: "Cat DE", druh: "Dieselagregát", un_kv: 0.4, cos_phi: 0.8, vykony_kva: [20.0, 33.0, 50.0, 66.0, 88.0, 110.0, 150.0, 220.0, 275.0, 330.0, 400.0, 500.0, 550.0, 630.0, 800.0, 1000.0, 1250.0, 1500.0, 1650.0, 2000.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "Cummins", rada: "C", druh: "Dieselagregát", un_kv: 0.4, cos_phi: 0.8, vykony_kva: [20.0, 33.0, 50.0, 66.0, 100.0, 150.0, 200.0, 250.0, 300.0, 400.0, 500.0, 650.0, 800.0, 1000.0, 1250.0, 1500.0, 1750.0, 2000.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "Kohler-SDMO", rada: "KD", druh: "Dieselagregát", un_kv: 0.4, cos_phi: 0.8, vykony_kva: [20.0, 30.0, 40.0, 60.0, 80.0, 110.0, 150.0, 200.0, 275.0, 350.0, 450.0, 550.0, 700.0, 900.0, 1100.0, 1375.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "Atlas Copco", rada: "QES", druh: "Dieselagregát", un_kv: 0.4, cos_phi: 0.8, vykony_kva: [20.0, 30.0, 40.0, 60.0, 85.0, 105.0, 130.0, 150.0, 200.0, 250.0, 310.0, 400.0], zdroj: "nedohledáno v katalogu (řada QES existuje, rozsah cca 9-640 kVA dle výsledků vyhledávání)"),
+        (vyrobce: "Pramac", rada: "GSW", druh: "Dieselagregát", un_kv: 0.4, cos_phi: 0.8, vykony_kva: [20.0, 30.0, 45.0, 60.0, 80.0, 110.0, 150.0, 200.0, 250.0, 350.0, 450.0, 550.0, 700.0, 900.0], zdroj: "nedohledáno v katalogu"),
+
+        // ---------------- Kogenerace (cos φ 0,8)
+        (vyrobce: "TEDOM", rada: "Cento", druh: "Kogenerace", un_kv: 0.4, cos_phi: 0.8, vykony_kw: [80.0, 100.0, 130.0, 160.0, 200.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "TEDOM", rada: "Quanto", druh: "Kogenerace", un_kv: 0.4, cos_phi: 0.8, vykony_kw: [400.0, 800.0, 1000.0, 1200.0, 1560.0], zdroj: "nedohledáno v katalogu (D1600 = 1560 kW dle výsledků vyhledávání na tedom.com, katalog neotevřen)"),
+        (vyrobce: "2G", rada: "Agenitor", druh: "Kogenerace", un_kv: 0.4, cos_phi: 0.8, vykony_kw: [50.0, 70.0, 100.0, 140.0, 200.0, 250.0, 300.0, 400.0, 530.0, 800.0, 1000.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "2G", rada: "Agenitor", druh: "Kogenerace", un_kv: 10.5, cos_phi: 0.8, vykony_kw: [1560.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "Jenbacher", rada: "J312", druh: "Kogenerace", un_kv: 0.4, cos_phi: 0.8, vykony_kw: [626.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "Jenbacher", rada: "J316", druh: "Kogenerace", un_kv: 0.4, cos_phi: 0.8, vykony_kw: [835.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "Jenbacher", rada: "J320", druh: "Kogenerace", un_kv: 0.4, cos_phi: 0.8, vykony_kw: [1065.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "Jenbacher", rada: "J412", druh: "Kogenerace", un_kv: 6.3, cos_phi: 0.8, vykony_kw: [900.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "Jenbacher", rada: "J416", druh: "Kogenerace", un_kv: 6.3, cos_phi: 0.8, vykony_kw: [1200.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "Jenbacher", rada: "J420", druh: "Kogenerace", un_kv: 10.5, cos_phi: 0.8, vykony_kw: [1500.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "Jenbacher", rada: "J612", druh: "Kogenerace", un_kv: 10.5, cos_phi: 0.8, vykony_kw: [2000.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "Jenbacher", rada: "J616", druh: "Kogenerace", un_kv: 10.5, cos_phi: 0.8, vykony_kw: [2700.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "Jenbacher", rada: "J620", druh: "Kogenerace", un_kv: 10.5, cos_phi: 0.8, vykony_kw: [3350.0], zdroj: "nedohledáno v katalogu"),
+
+        // ---------------- Větrné turbíny (0,69 kV na svorkách generátoru/měniče, cos φ 0,95)
+        (vyrobce: "Vestas", rada: "V112", druh: "Větrná turbína", un_kv: 0.69, cos_phi: 0.95, vykony_kw: [3000.0, 3300.0, 3450.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "Vestas", rada: "V136", druh: "Větrná turbína", un_kv: 0.69, cos_phi: 0.95, vykony_kw: [3450.0, 4200.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "Vestas", rada: "V150", druh: "Větrná turbína", un_kv: 0.69, cos_phi: 0.95, vykony_kw: [4200.0, 4500.0, 6000.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "Siemens Gamesa", rada: "SG 2.1-114", druh: "Větrná turbína", un_kv: 0.69, cos_phi: 0.95, vykony_kw: [2100.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "Siemens Gamesa", rada: "SG 3.4-132", druh: "Větrná turbína", un_kv: 0.69, cos_phi: 0.95, vykony_kw: [3465.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "Siemens Gamesa", rada: "SG 5.0-145", druh: "Větrná turbína", un_kv: 0.69, cos_phi: 0.95, vykony_kw: [5000.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "Enercon", rada: "E-115", druh: "Větrná turbína", un_kv: 0.69, cos_phi: 0.95, vykony_kw: [3000.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "Enercon", rada: "E-138", druh: "Větrná turbína", un_kv: 0.69, cos_phi: 0.95, vykony_kw: [3500.0, 4260.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "Enercon", rada: "E-160", druh: "Větrná turbína", un_kv: 0.69, cos_phi: 0.95, vykony_kw: [4600.0, 5560.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "Nordex", rada: "N131", druh: "Větrná turbína", un_kv: 0.69, cos_phi: 0.95, vykony_kw: [3600.0, 3900.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "Nordex", rada: "N149", druh: "Větrná turbína", un_kv: 0.69, cos_phi: 0.95, vykony_kw: [4000.0, 4500.0, 5700.0], zdroj: "nedohledáno v katalogu"),
+
+        // ---------------- Malé vodní elektrárny
+        (nazev: "Obecná MVE 100 kW", vyrobce: "Obecné (typické)", rada: "MVE", druh: "Malá vodní elektrárna", un_kv: 0.4, p_mw: 0.1, s_mva: 0.125, zdroj: "nedohledáno v katalogu"),
+        (nazev: "Obecná MVE 250 kW", vyrobce: "Obecné (typické)", rada: "MVE", druh: "Malá vodní elektrárna", un_kv: 0.4, p_mw: 0.25, s_mva: 0.3125, zdroj: "nedohledáno v katalogu"),
+        (nazev: "Obecná MVE 500 kW", vyrobce: "Obecné (typické)", rada: "MVE", druh: "Malá vodní elektrárna", un_kv: 0.4, p_mw: 0.5, s_mva: 0.625, zdroj: "nedohledáno v katalogu"),
+        (nazev: "Obecná MVE 1 MW", vyrobce: "Obecné (typické)", rada: "MVE", druh: "Malá vodní elektrárna", un_kv: 6.3, p_mw: 1.0, s_mva: 1.25, zdroj: "nedohledáno v katalogu"),
+        (nazev: "Obecná MVE 3 MW", vyrobce: "Obecné (typické)", rada: "MVE", druh: "Malá vodní elektrárna", un_kv: 6.3, p_mw: 3.0, s_mva: 3.75, zdroj: "nedohledáno v katalogu"),
+    ],
+    kompenzace: [
+        // ---------------- Kondenzátorové baterie NN 0,4 kV
+        (vyrobce: "Schneider Electric", rada: "VarSet", druh: "Kondenzátorová baterie", un_kv: 0.4, vykony_kvar: [25.0, 50.0, 75.0, 100.0, 125.0, 150.0, 175.0, 200.0, 250.0, 300.0, 400.0, 500.0, 600.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "Schneider Electric", rada: "VarSet Harmony (7 %)", druh: "Kondenzátorová baterie", un_kv: 0.4, vykony_kvar: [25.0, 50.0, 75.0, 100.0, 125.0, 150.0, 175.0, 200.0, 250.0, 300.0, 400.0, 500.0, 600.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "FRAKO", rada: "LKS", druh: "Kondenzátorová baterie", un_kv: 0.4, vykony_kvar: [25.0, 50.0, 75.0, 100.0, 150.0, 200.0, 300.0, 400.0, 500.0, 600.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "Epcos/TDK", rada: "PFC", druh: "Kondenzátorová baterie", un_kv: 0.4, vykony_kvar: [25.0, 50.0, 75.0, 100.0, 150.0, 200.0, 300.0, 400.0, 500.0, 600.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "ELCOM", rada: "KB", druh: "Kondenzátorová baterie", un_kv: 0.4, vykony_kvar: [25.0, 50.0, 75.0, 100.0, 150.0, 200.0, 300.0, 400.0, 500.0, 600.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "ZEZ Silko", rada: "KB", druh: "Kondenzátorová baterie", un_kv: 0.4, vykony_kvar: [25.0, 50.0, 75.0, 100.0, 150.0, 200.0, 300.0, 400.0, 500.0, 600.0], zdroj: "nedohledáno v katalogu"),
+
+        // ---------------- Kondenzátory (jednotlivé)
+        (vyrobce: "Epcos/TDK", rada: "PhaseCap", druh: "Kondenzátor", un_kv: 0.4, vykony_kvar: [5.0, 10.0, 12.5, 15.0, 20.0, 25.0, 30.0, 40.0, 50.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "ZEZ Silko", rada: "Kondenzátor", druh: "Kondenzátor", un_kv: 0.4, vykony_kvar: [5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 50.0], zdroj: "nedohledáno v katalogu"),
+
+        // ---------------- Kondenzátorové baterie VN 22 kV
+        (vyrobce: "ABB/Hitachi Energy", rada: "VN baterie", druh: "Kondenzátorová baterie", un_kv: 22.0, vykony_kvar: [1000.0, 2000.0, 3000.0, 4000.0, 5000.0, 6000.0, 8000.0, 10000.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "Siemens Energy", rada: "VN baterie", druh: "Kondenzátorová baterie", un_kv: 22.0, vykony_kvar: [1000.0, 2000.0, 3000.0, 4000.0, 5000.0, 6000.0, 8000.0, 10000.0], zdroj: "nedohledáno v katalogu"),
+
+        // ---------------- Paralelní kompenzační tlumivky VN 22 kV (induktivní odběr)
+        (vyrobce: "ABB/Hitachi Energy", rada: "VN tlumivka", druh: "Kompenzační tlumivka (paralelní)", un_kv: 22.0, vykony_kvar: [1000.0, 2000.0, 3000.0, 5000.0, 8000.0, 10000.0], zdroj: "nedohledáno v katalogu"),
+        (vyrobce: "Siemens Energy", rada: "VN tlumivka", druh: "Kompenzační tlumivka (paralelní)", un_kv: 22.0, vykony_kvar: [1000.0, 2000.0, 3000.0, 5000.0, 8000.0, 10000.0], zdroj: "nedohledáno v katalogu"),
+
+        // ---------------- Aktivní filtry (q = 0, filtrují harmonické)
+        (nazev: "Schneider Electric AccuSine PCS+ 60 A", vyrobce: "Schneider Electric", rada: "AccuSine PCS+", druh: "Aktivní filtr", q_mvar: 0.0, un_kv: 0.4, zdroj: "nedohledáno v katalogu"),
+        (nazev: "Schneider Electric AccuSine PCS+ 100 A", vyrobce: "Schneider Electric", rada: "AccuSine PCS+", druh: "Aktivní filtr", q_mvar: 0.0, un_kv: 0.4, zdroj: "nedohledáno v katalogu"),
+        (nazev: "Schneider Electric AccuSine PCS+ 150 A", vyrobce: "Schneider Electric", rada: "AccuSine PCS+", druh: "Aktivní filtr", q_mvar: 0.0, un_kv: 0.4, zdroj: "nedohledáno v katalogu"),
+        (nazev: "Schneider Electric AccuSine PCS+ 300 A", vyrobce: "Schneider Electric", rada: "AccuSine PCS+", druh: "Aktivní filtr", q_mvar: 0.0, un_kv: 0.4, zdroj: "nedohledáno v katalogu"),
+        (nazev: "ABB/Hitachi PQF 30 A", vyrobce: "ABB/Hitachi Energy", rada: "PQF", druh: "Aktivní filtr", q_mvar: 0.0, un_kv: 0.4, zdroj: "nedohledáno v katalogu"),
+        (nazev: "ABB/Hitachi PQF 60 A", vyrobce: "ABB/Hitachi Energy", rada: "PQF", druh: "Aktivní filtr", q_mvar: 0.0, un_kv: 0.4, zdroj: "nedohledáno v katalogu"),
+        (nazev: "ABB/Hitachi PQF 100 A", vyrobce: "ABB/Hitachi Energy", rada: "PQF", druh: "Aktivní filtr", q_mvar: 0.0, un_kv: 0.4, zdroj: "nedohledáno v katalogu"),
+        (nazev: "ABB/Hitachi PQF 200 A", vyrobce: "ABB/Hitachi Energy", rada: "PQF", druh: "Aktivní filtr", q_mvar: 0.0, un_kv: 0.4, zdroj: "nedohledáno v katalogu"),
+    ],
+)

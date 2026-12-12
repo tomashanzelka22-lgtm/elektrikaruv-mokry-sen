@@ -1,0 +1,13 @@
+[package]
+name = "ems-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "ems"
+path = "src/main.rs"
+
+[dependencies]
+ems-model.workspace = true
+ems-solver.workspace = true
+anyhow.workspace = true

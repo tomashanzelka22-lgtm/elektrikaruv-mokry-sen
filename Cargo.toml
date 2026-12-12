@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = ["crates/ems-model", "crates/ems-solver", "crates/ems-cli", "crates/ems-app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[workspace.dependencies]
+ems-model = { path = "crates/ems-model" }
+ems-solver = { path = "crates/ems-solver" }
+num-complex = { version = "0.4", features = ["serde"] }
+nalgebra = "0.33"
+serde = { version = "1", features = ["derive"] }
+ron = "0.8"
+thiserror = "1"
+anyhow = "1"

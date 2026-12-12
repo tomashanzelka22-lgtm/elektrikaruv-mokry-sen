@@ -1,0 +1,10 @@
+[package]
+name = "ems-solver"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ems-model.workspace = true
+num-complex.workspace = true
+nalgebra.workspace = true
+thiserror.workspace = true

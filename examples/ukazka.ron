@@ -1,0 +1,61 @@
+// Ukázka: od přenosové soustavy 400 kV až po dílnu v rodinném domě.
+// Indexy uzlů (from/to/bus) = pořadí v seznamu `buses` od 0.
+//
+// Fázový model:
+//  - earth_ohm = uzemnění vodiče N v uzlu (TN-C: trafostanice, opakované u domu)
+//  - neutral   = kabel má vodič N (PEN) → model 4×4
+//  - pe        = kabel má i ochranný vodič PE (TN-S), r/x na km jako neutral
+//  - earthing  = typ sítě NN ostrova na zdroji (TnC | TnS | TnCS | TT | IT); None = odhad z konfigurace
+//  - overhead  = venkovní vedení (jen značka ve schématu)
+//  - bond_n_pe = uzel je místo rozdělení PEN (N spojeno s PE), za ním TN-S
+//  - conn      = Wye | Delta | Phase(A) | LineLine(A, B)
+//
+// Zkraty (ČSN EN 60909-0):
+//  - sk_mva / rx = zkratový výkon a R/X napájecí sítě (bilanční uzel)
+//  - protection  = ochrana na začátku větve: kind = Mcb(B|C|D) nebo FuseGg, In [A], Icn [kA],
+//                  rcd_ma = proudový chránič IΔn [mA] (TN: Ik1min ≥ 5·IΔn, TT: RA·IΔn ≤ 50 V)
+(
+    name: "Ukázka 400 kV → dílna",
+    base_mva: 100.0,
+    f_hz: 50.0,
+    buses: [
+        (name: "Rozvodna 400 kV",      v_nom_kv: 400.0, kind: Slack(v_pu: 1.03, angle_deg: 0.0), pos: (60.0, 80.0), sk_mva: Some(20000.0), rx: Some(0.1)),
+        (name: "Konec vedení 400 kV",  v_nom_kv: 400.0, kind: Pq, pos: (260.0, 80.0)),
+        (name: "Rozvodna 110 kV",      v_nom_kv: 110.0, kind: Pq, pos: (460.0, 80.0)),
+        (name: "Rozvodna 22 kV",       v_nom_kv: 22.0,  kind: Pq, pos: (660.0, 80.0)),
+        (name: "Trafostanice 22 kV",   v_nom_kv: 22.0,  kind: Pq, pos: (660.0, 260.0)),
+        (name: "Trafostanice NN",      v_nom_kv: 0.4,   kind: Pq, pos: (460.0, 260.0), earth_ohm: Some(2.0), earthing: Some(TnCS)),
+        (name: "RD rodinný dům",       v_nom_kv: 0.4,   kind: Pq, pos: (260.0, 260.0), earth_ohm: Some(15.0), bond_n_pe: true),
+        (name: "RP dílna",             v_nom_kv: 0.4,   kind: Pq, pos: (60.0, 260.0)),
+        (name: "Zahrada",              v_nom_kv: 0.4,   kind: Pq, pos: (260.0, 440.0)),
+    ],
+    branches: [
+        (name: "V401 (300 km)", from: 0, to: 1, kind: Line((length_km: 300.0, r_ohm_km: 0.03, x_ohm_km: 0.33, b_us_km: 3.5, i_max_a: Some(2000.0),
+            r0_ohm_km: Some(0.2), x0_ohm_km: Some(1.0), b0_us_km: Some(2.2), overhead: true))),
+        (name: "T401 400/110", from: 1, to: 2, kind: Transformer((s_mva: 250.0, u_hv_kv: 400.0, u_lv_kv: 110.0, uk_pct: 12.0, pk_kw: 500.0, vector_group: YNyn0))),
+        (name: "T101 110/22", from: 2, to: 3, kind: Transformer((s_mva: 40.0, u_hv_kv: 110.0, u_lv_kv: 22.0, uk_pct: 11.0, pk_kw: 150.0, vector_group: YNd11))),
+        (name: "V22 AlFe 110 (12 km)", from: 3, to: 4, kind: Line((length_km: 12.0, r_ohm_km: 0.27, x_ohm_km: 0.38, b_us_km: 2.8, i_max_a: Some(300.0), overhead: true))),
+        (name: "T1 22/0,4 630 kVA", from: 4, to: 5, kind: Transformer((s_mva: 0.63, u_hv_kv: 22.0, u_lv_kv: 0.4, uk_pct: 6.0, pk_kw: 6.5, vector_group: Dyn11))),
+        (name: "NAYY 4x150 (200 m)", from: 5, to: 6, kind: Line((length_km: 0.2, r_ohm_km: 0.206, x_ohm_km: 0.08, i_max_a: Some(275.0),
+            neutral: Some((r_ohm_km: 0.206, x_ohm_km: 0.08)))),
+            protection: Some((kind: FuseGg, in_a: 160.0, icn_ka: 100.0))),
+        (name: "CYKY 5x16 (40 m)", from: 6, to: 7, kind: Line((length_km: 0.04, r_ohm_km: 1.15, x_ohm_km: 0.08, i_max_a: Some(75.0),
+            neutral: Some((r_ohm_km: 1.15, x_ohm_km: 0.08)), pe: Some((r_ohm_km: 1.15, x_ohm_km: 0.08)))),
+            protection: Some((kind: Mcb(C), in_a: 50.0, icn_ka: 10.0))),
+        // Dlouhý tenký kabel: B16 samotný při poruše nevypne včas, zachrání ho RCD 30 mA.
+        (name: "CYKY 5x2,5 (180 m)", from: 6, to: 8, kind: Line((length_km: 0.18, r_ohm_km: 7.41, x_ohm_km: 0.1, i_max_a: Some(27.0),
+            neutral: Some((r_ohm_km: 7.41, x_ohm_km: 0.1)), pe: Some((r_ohm_km: 7.41, x_ohm_km: 0.1)))),
+            protection: Some((kind: Mcb(B), in_a: 16.0, icn_ka: 6.0, rcd_ma: Some(30.0)))),
+    ],
+    loads: [
+        (name: "Kraj 110 kV",     bus: 2, p_mw: 80.0,  q_mvar: 20.0),
+        (name: "Město 22 kV",     bus: 3, p_mw: 15.0,  q_mvar: 5.0, conn: Delta),
+        (name: "Dům 3f",          bus: 6, p_mw: 0.045, q_mvar: 0.015),
+        (name: "Kuchyň (L1)",     bus: 6, p_mw: 0.006, q_mvar: 0.0, conn: Phase(A)),
+        (name: "Kompresor 3f",    bus: 7, p_mw: 0.011, q_mvar: 0.008),
+        (name: "Svářečka (L2-L3)", bus: 7, p_mw: 0.008, q_mvar: 0.004, conn: LineLine(B, C)),
+        (name: "Pila (L1)",       bus: 7, p_mw: 0.003, q_mvar: 0.001, conn: Phase(A)),
+        (name: "Čerpadlo (L2)",   bus: 8, p_mw: 0.0008, q_mvar: 0.0004, conn: Phase(B)),
+    ],
+    gens: [],
+)

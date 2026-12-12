@@ -1,0 +1,2198 @@
+//! Desktop editor. Prototyp: jednopólové schéma, kreslení a úprava sítě, undo/redo,
+//! úprava zátěží a jističů, fázový load flow a zkraty ČSN EN 60909-0.
+
+mod history;
+mod library_picker;
+mod logic;
+mod multiline;
+mod symbols;
+mod tools;
+mod view;
+mod vlastni_okno;
+
+use eframe::egui::{self, Align2, Color32, FontId, PointerButton, Pos2, Rect, Sense, Stroke, Vec2};
+use ems_model::library::{CableType, TrafoType};
+use ems_model::prvky_lib::{ReactorType, SwitchType};
+use ems_model::ochrany_lib::ProtType;
+use ems_model::zdroje_lib::{KompenzaceType, ZdrojType};
+use ems_model::vlastni::{Chovani, Formular, VlastniType};
+use ems_model::{
+    BranchKind, BusKind, EarthingParams, EarthingSystem, EditError, LineParams, Load, LoadConn, McbCurve, Network, NeutralParams,
+    Gen, Ph, Port, ProtKind, Protection, ReactorParams, SwitchKind, SwitchParams,
+};
+use ems_solver::{
+    phase::PhaseOptions, solve_phase_checked, solve_short_circuit, PhaseBusResult, PhaseLfResult, ScOptions, ScResult,
+};
+use history::History;
+use library_picker::{Pick, PickerState};
+use tools::Tool;
+
+fn main() -> eframe::Result {
+    let path = std::env::args().nth(1).unwrap_or_else(|| "examples/ukazka.ron".into());
+    let opts = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_inner_size([1500.0, 860.0]),
+        ..Default::default()
+    };
+    eframe::run_native("Elektrikářův mokrý sen", opts, Box::new(move |_cc| Ok(Box::new(App::load(path)))))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Sel {
+    Bus(usize),
+    Branch(usize),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum View {
+    None,
+    LoadFlow,
+    ShortCircuit,
+}
+
+/// Akce vzniklá na plátně, provede se až po vykreslení.
+enum Act {
+    /// Spojení nástrojem Vedení/Trafo (druh podle nástroje).
+    Connect(usize, usize),
+    /// Spojení tahem z portu (druh podle napětí): (z, port, do, port cíle nebo None = nejbližší).
+    Link(usize, Port, usize, Option<Port>),
+    /// Tah z portu do prázdna: nová přípojnice na dané poloze + vedení.
+    LinkNew(usize, Port, [f32; 2]),
+    /// Vložení prvku nástrojem: (nástroj, poloha ve světě, přípojnice pod kurzorem).
+    Place(Tool, [f32; 2], Option<usize>),
+    RemoveBus(usize),
+    RemoveBranch(usize),
+}
+
+struct App {
+    path: String,
+    net: Network,
+    lf: Option<PhaseLfResult>,
+    sc: Option<ScResult>,
+    view: View,
+    status: String,
+    selected: Option<Sel>,
+    pan: Vec2,
+    zoom: f32,
+    tool: Tool,
+    picker: PickerState,
+    cable: Option<&'static CableType>,
+    trafo: Option<&'static TrafoType>,
+    reactor: Option<&'static ReactorType>,
+    switch: Option<&'static SwitchType>,
+    /// Ochrana z knihovny (tlačítko v panelu větve).
+    ochrana: Option<&'static ProtType>,
+    /// Zdroj z knihovny pro nástroj Zdroj.
+    zdroj: Option<&'static ZdrojType>,
+    /// Kompenzace z knihovny pro nástroj Zátěž.
+    kompenzace: Option<&'static KompenzaceType>,
+    /// Vlastní sériový prvek (nástroj Tlumivka).
+    vlastni_s: Option<&'static VlastniType>,
+    /// Vlastní zátěž / zdroj (nástroj Zátěž / Zdroj).
+    vlastni_z: Option<&'static VlastniType>,
+    /// Otevřené okno „Vlastní součástka“.
+    vlastni_okno: Option<Formular>,
+    vlastni_chyba: Option<String>,
+    new_un_kv: f64,
+    new_len_m: f64,
+    history: History<Network>,
+    /// Čítač změn sítě (pro cache kontroly).
+    rev: u64,
+    lint_rev: Option<u64>,
+    lint_cache: Vec<String>,
+    /// Probíhá úprava ve vlastnostech (snímek už je uložen).
+    edit_open: bool,
+    /// Uzel, ze kterého se táhne nová větev.
+    link_from: Option<usize>,
+    /// Strana portu, ze kterého se táhne (-1/+1); None = tah z těla přípojnice (nástroje Vedení/Trafo).
+    link_side: Option<f32>,
+    /// Upozornění z posledního load flow (přetížení, neunesená zátěž …).
+    lf_warnings: Vec<String>,
+    show_lf_warnings: bool,
+    /// Text nápovědy zobrazený při najetí na přípojnici/port (vrátí se po odjetí).
+    hover_hint: Option<&'static str>,
+    /// Vícepólové zobrazení (jen prohlížení a výběr).
+    multi: bool,
+    /// Zátěž vybraná ve vícepólovém schématu (index do `net.loads`).
+    selected_load: Option<usize>,
+    /// Uzel, pro který platí rozpracovaná volba soustavy.
+    earth_for: Option<usize>,
+    earth_sys: EarthingSystem,
+    earth_params: EarthingParams,
+    earth_changes: Vec<String>,
+}
+
+impl App {
+    fn load(path: String) -> Self {
+        let (net, status) = match read_net(&path) {
+            Ok(n) => (n, format!("Načteno: {path}")),
+            Err(e) => (empty_net(), format!("Chyba: {e}")),
+        };
+        Self {
+            path,
+            net,
+            lf: None,
+            sc: None,
+            view: View::None,
+            status,
+            selected: None,
+            pan: Vec2::new(40.0, 40.0),
+            zoom: 1.0,
+            tool: Tool::Select,
+            picker: PickerState::default(),
+            cable: None,
+            trafo: None,
+            reactor: None,
+            switch: None,
+            ochrana: None,
+            zdroj: None,
+            kompenzace: None,
+            vlastni_s: None,
+            vlastni_z: None,
+            vlastni_okno: None,
+            vlastni_chyba: None,
+            new_un_kv: 0.4,
+            new_len_m: 50.0,
+            history: History::new(),
+            rev: 0,
+            lint_rev: None,
+            lint_cache: Vec::new(),
+            edit_open: false,
+            link_from: None,
+            link_side: None,
+            lf_warnings: Vec::new(),
+            show_lf_warnings: false,
+            hover_hint: None,
+            multi: false,
+            selected_load: None,
+            earth_for: None,
+            earth_sys: EarthingSystem::TnS,
+            earth_params: EarthingParams::default(),
+            earth_changes: Vec::new(),
+        }
+    }
+
+    fn open(&mut self) {
+        match read_net(&self.path) {
+            Ok(n) => {
+                self.net = n;
+                self.history.clear();
+                self.selected = None;
+                self.invalidate();
+                self.status = format!("Načteno: {}", self.path);
+            }
+            Err(e) => self.status = format!("Chyba: {e}"),
+        }
+    }
+
+    fn new_network(&mut self) {
+        let n = Network::new_empty("Nová síť", 22.0);
+        self.history.push(self.net.clone());
+        self.net = n;
+        self.path = "nova_sit.ron".into();
+        self.selected = None;
+        self.invalidate();
+        self.status = "Nová síť.".into();
+    }
+
+    fn solve_lf(&mut self) {
+        match solve_phase_checked(&self.net, PhaseOptions::default()) {
+            Ok(rep) => {
+                let infeasible = rep.infeasible();
+                let r = rep.result;
+                self.status = if infeasible {
+                    "POZOR: síť zátěž neunese – výsledky jsou pro zmenšenou zátěž (viz upozornění)".to_string()
+                } else if rep.warnings.is_empty() {
+                    format!("Load flow OK ({} iterací), ztráty {:.3} MW", r.iterations, r.total_loss_mw)
+                } else {
+                    format!("Load flow spočítán, upozornění: {}", rep.warnings.len())
+                };
+                self.lf_warnings = rep.warnings;
+                self.show_lf_warnings = !self.lf_warnings.is_empty();
+                self.lf = Some(r);
+                self.view = View::LoadFlow;
+            }
+            Err(e) => {
+                self.lf_warnings = vec![format!("Výpočet nelze provést: {e}"), "Zkontroluj zapojení (panel Kontrola sítě dole).".into()];
+                self.show_lf_warnings = true;
+                self.status = format!("Chyba výpočtu: {e}");
+            }
+        }
+    }
+
+    /// Okno s upozorněními výpočtu (zavře se tlačítkem, znovu otevře v horní liště).
+    fn lf_warnings_window(&mut self, ctx: &egui::Context) {
+        if !self.show_lf_warnings || self.lf_warnings.is_empty() {
+            return;
+        }
+        let mut open = true;
+        let mut close = false;
+        egui::Window::new("⚠ Upozornění výpočtu")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(460.0)
+            .anchor(Align2::CENTER_TOP, Vec2::new(0.0, 60.0))
+            .show(ctx, |ui| {
+                for (i, w) in self.lf_warnings.iter().enumerate() {
+                    let col = if i == 0 && (w.contains("nekonverguje") || w.starts_with("Výpočet nelze")) {
+                        Color32::from_rgb(230, 80, 60)
+                    } else {
+                        Color32::from_rgb(230, 160, 40)
+                    };
+                    ui.horizontal_wrapped(|ui| {
+                        ui.colored_label(col, "●");
+                        ui.label(w);
+                    });
+                }
+                ui.add_space(6.0);
+                if ui.button("Rozumím").clicked() {
+                    close = true;
+                }
+            });
+        if !open || close {
+            self.show_lf_warnings = false;
+        }
+    }
+
+    fn solve_sc(&mut self) {
+        match solve_short_circuit(&self.net, ScOptions::default()) {
+            Ok(r) => {
+                let bad = r.checks.iter().filter(|c| !c.ok()).count();
+                self.status = if bad == 0 {
+                    format!("Zkraty OK, jističe: {} v pořádku", r.checks.len())
+                } else {
+                    format!("Zkraty spočítány, jističe s chybou: {bad} z {}", r.checks.len())
+                };
+                self.sc = Some(r);
+                self.view = View::ShortCircuit;
+            }
+            Err(e) => self.status = format!("Chyba výpočtu: {e}"),
+        }
+    }
+
+    /// Síť se změnila: výsledky jsou neplatné, kontrola se přepočítá.
+    fn invalidate(&mut self) {
+        self.lf = None;
+        self.sc = None;
+        self.lf_warnings.clear();
+        self.show_lf_warnings = false;
+        self.view = View::None;
+        self.rev += 1;
+        self.link_from = None;
+        self.status = "Změněno, spočítej znovu.".into();
+    }
+
+    fn save(&mut self) {
+        self.status = match std::fs::write(&self.path, self.net.to_ron()) {
+            Ok(()) => format!("Uloženo: {}", self.path),
+            Err(e) => format!("Chyba uložení: {e}"),
+        };
+    }
+
+    /// Zruší výběr, který po změně sítě už neexistuje.
+    fn fix_selection(&mut self) {
+        let ok = match self.selected {
+            Some(Sel::Bus(i)) => i < self.net.buses.len(),
+            Some(Sel::Branch(k)) => k < self.net.branches.len(),
+            None => true,
+        };
+        if !ok {
+            self.selected = None;
+        }
+        if self.selected_load.is_some_and(|l| l >= self.net.loads.len()) {
+            self.selected_load = None;
+        }
+    }
+
+    /// Přepne jednofázovou zátěž na další fázi (L1→L2→L3→L1), s undo.
+    fn cycle_load_phase(&mut self, li: usize) {
+        let Some(next) = self.net.loads.get(li).and_then(|l| logic::next_phase(l.conn)) else {
+            self.status = "Fázi lze přepínat jen u jednofázové zátěže.".into();
+            return;
+        };
+        let name = self.net.loads[li].name.clone();
+        if self.edit(|n| {
+            n.loads[li].conn = next;
+            Ok::<_, EditError>(())
+        })
+        .is_some()
+        {
+            self.status = format!("Zátěž {name}: {}", conn_label(next));
+        }
+    }
+
+    fn set_multi(&mut self, multi: bool) {
+        self.multi = multi;
+        self.link_from = None;
+        self.selected_load = None;
+        if multi {
+            self.tool = Tool::Select;
+            self.status = "Vícepólové schéma: jen prohlížení a výběr, úpravy v jednopólovém. Dvojklik na 1f zátěž = další fáze.".into();
+        } else {
+            self.status = self.tool.hint().into();
+        }
+    }
+
+    /// Provede editační operaci; při úspěchu uloží snímek před změnou.
+    fn edit<R>(&mut self, f: impl FnOnce(&mut Network) -> Result<R, EditError>) -> Option<R> {
+        let before = self.net.clone();
+        match f(&mut self.net) {
+            Ok(r) => {
+                self.history.push(before);
+                self.invalidate();
+                Some(r)
+            }
+            Err(e) => {
+                self.status = e.to_string();
+                None
+            }
+        }
+    }
+
+    /// Úprava z panelu vlastností: snímek `before` se uloží jednou na začátku úpravy.
+    fn commit_edit(&mut self, before: Network) {
+        if !self.edit_open {
+            self.history.push(before);
+            self.edit_open = true;
+        }
+        self.invalidate();
+    }
+
+    fn undo(&mut self) {
+        match self.history.undo(self.net.clone()) {
+            Some(prev) => self.restore(prev, "Zpět"),
+            None => self.status = "Není co vrátit.".into(),
+        }
+    }
+
+    fn redo(&mut self) {
+        match self.history.redo(self.net.clone()) {
+            Some(next) => self.restore(next, "Znovu"),
+            None => self.status = "Není co opakovat.".into(),
+        }
+    }
+
+    fn restore(&mut self, net: Network, what: &str) {
+        self.net = net;
+        self.invalidate();
+        self.fix_selection();
+        self.status = what.into();
+    }
+
+    fn set_tool(&mut self, t: Tool) {
+        if self.multi {
+            self.status = "Ve vícepólovém schématu nejsou nástroje k dispozici.".into();
+            return;
+        }
+        self.tool = if t == Tool::Delete && self.tool == Tool::Delete { Tool::Select } else { t };
+        self.link_from = None;
+        self.status = self.tool.hint().into();
+    }
+
+    fn delete_selected(&mut self) {
+        match self.selected {
+            Some(Sel::Bus(i)) => self.act_remove_bus(i),
+            Some(Sel::Branch(k)) => self.act_remove_branch(k),
+            None => {}
+        }
+    }
+
+    fn handle_keys(&mut self, ctx: &egui::Context) {
+        if ctx.wants_keyboard_input() {
+            return;
+        }
+        let multi = self.multi;
+        let (mut undo, mut redo, mut esc, mut del, mut bs) = (false, false, false, false, false);
+        let mut tool = None;
+        ctx.input(|i| {
+            esc = i.key_pressed(egui::Key::Escape);
+            let cmd = i.modifiers.command;
+            if cmd && i.key_pressed(egui::Key::Z) {
+                if i.modifiers.shift {
+                    redo = true;
+                } else {
+                    undo = true;
+                }
+            }
+            if cmd && i.key_pressed(egui::Key::Y) {
+                redo = true;
+            }
+            if !cmd && !multi {
+                del = i.key_pressed(egui::Key::Delete);
+                bs = i.key_pressed(egui::Key::Backspace);
+                for t in Tool::ALL {
+                    if i.key_pressed(t.key()) {
+                        tool = Some(t);
+                    }
+                }
+            }
+        });
+        if undo {
+            self.undo();
+        }
+        if redo {
+            self.redo();
+        }
+        if esc && !self.multi {
+            if self.link_from.is_some() {
+                // Esc jen zruší rozdělané tažení
+                self.link_from = None;
+                self.status = self.tool.hint().into();
+            } else {
+                self.tool = Tool::Select;
+                self.status = Tool::Select.hint().into();
+            }
+        }
+        if let Some(t) = tool {
+            self.set_tool(t);
+        }
+        if (del || bs) && self.tool == Tool::Select && self.selected.is_some() {
+            self.delete_selected();
+        } else if del {
+            self.set_tool(Tool::Delete);
+        }
+    }
+
+    // ---- akce nástrojů ----
+
+    /// Vloží prvek nástrojem `tool` na polohu `pos` (svět), případně připojený k přípojnici `on`.
+    /// Chybějící přípojnice vzniknou automaticky; vše je jeden krok zpět.
+    fn act_place(&mut self, tool: Tool, pos: [f32; 2], on: Option<usize>) {
+        const DY: f32 = 120.0;
+        let un_new = self.new_un_kv;
+        let below = |p: [f32; 2], dy: f32| view::snap_pos([p[0], p[1] + dy]);
+        match tool {
+            Tool::Bus => self.act_add_bus(pos),
+            Tool::Line => {
+                let (kind, base, note) = self.branch_spec(None);
+                let name = tools::unique_name(&base, |n| self.net.branches.iter().any(|b| b.name == n));
+                let res = self.edit(|n| {
+                    let (a, start) = match on {
+                        Some(i) => (i, n.buses[i].pos),
+                        None => {
+                            let nm = n.unique_bus_name("U");
+                            (n.add_bus(nm, un_new, pos), pos)
+                        }
+                    };
+                    let un = n.buses[a].v_nom_kv;
+                    let nm = n.unique_bus_name("U");
+                    let b = n.add_bus(nm, un, below(start, DY));
+                    add_branch_ported(n, name, a, b, kind, Port::Right, Port::Right).map(|_| b)
+                });
+                if let Some(b) = res {
+                    self.selected = Some(Sel::Bus(b));
+                    self.status = format!("Přidáno vedení{note}");
+                }
+            }
+            Tool::Trafo => {
+                let (t, hv_on) = match on {
+                    Some(i) => match logic::trafo_for_bus(self.net.buses[i].v_nom_kv, self.trafo) {
+                        Some(x) => x,
+                        None => {
+                            self.status = format!("Žádné trafo v knihovně pro {} kV.", self.net.buses[i].v_nom_kv);
+                            return;
+                        }
+                    },
+                    None => (logic::default_trafo(self.trafo), true),
+                };
+                let (kind, base, _) = self.branch_spec(Some(t));
+                let name = tools::unique_name(&base, |n| self.net.branches.iter().any(|b| b.name == n));
+                let (uh, ul) = (t.params.u_hv_kv, t.params.u_lv_kv);
+                let res = self.edit(|n| {
+                    let (a, start) = match on {
+                        Some(i) => (i, n.buses[i].pos),
+                        None => {
+                            let nm = n.unique_bus_name("U");
+                            (n.add_bus(nm, uh, pos), pos)
+                        }
+                    };
+                    // druhá strana: pod přípojnicí (NN) nebo nad ní (VN)
+                    let (un2, dy) = if hv_on { (ul, DY) } else { (uh, -DY) };
+                    let nm = n.unique_bus_name("U");
+                    let b = n.add_bus(nm, un2, below(start, dy));
+                    add_branch_ported(n, name, a, b, kind, Port::Right, Port::Right).map(|_| b)
+                });
+                if let Some(b) = res {
+                    self.selected = Some(Sel::Bus(b));
+                    self.status = format!("Přidáno trafo {}", t.name);
+                }
+            }
+            Tool::Load | Tool::Gen => {
+                let bus = match on {
+                    Some(i) => i,
+                    None => {
+                        let nm = self.net.unique_bus_name("U");
+                        let un = self.new_un_kv;
+                        // přípojnice + prvek jako jeden krok
+                        let before = self.net.clone();
+                        let i = self.net.add_bus(nm, un, pos);
+                        self.history.push(before);
+                        self.add_on_bus(tool, i, false);
+                        self.invalidate();
+                        return;
+                    }
+                };
+                self.add_on_bus(tool, bus, true);
+            }
+            Tool::Select | Tool::Delete | Tool::Reactor | Tool::Switch => {}
+        }
+    }
+
+    /// Zátěž nebo zdroj na přípojnici. `snapshot` = uložit krok zpět.
+    fn add_on_bus(&mut self, tool: Tool, bus: usize, snapshot: bool) {
+        if tool == Tool::Load {
+            if snapshot {
+                self.act_add_load(bus);
+            } else {
+                let (load, name) = self.new_load(bus);
+                let _ = self.net.add_load(load);
+                self.selected = Some(Sel::Bus(bus));
+                self.status = format!("Přidána přípojnice a zátěž {name}");
+            }
+        } else {
+            let name = format!("G{}", self.net.gens.len() + 1);
+            let label = name.clone();
+            let gen = match (self.vlastni_z.filter(|v| v.chovani == Chovani::Zdroj), self.zdroj) {
+                (Some(v), _) => v.to_gen(format!("{name} {}", v.name), bus),
+                (None, Some(z)) => z.to_gen(format!("{name} {}", z.name), bus),
+                (None, None) => Gen { name, bus, p_mw: logic::default_gen_mw(self.net.buses[bus].v_nom_kv), znacka: None },
+            };
+            let p_mw = gen.p_mw;
+            if snapshot {
+                self.history.push(self.net.clone());
+            }
+            self.net.gens.push(gen);
+            self.invalidate();
+            self.selected = Some(Sel::Bus(bus));
+            self.status = format!("Přidán zdroj {label} ({:.0} kW)", p_mw * 1e3);
+        }
+    }
+
+    fn act_add_bus(&mut self, pos: [f32; 2]) {
+        let name = self.net.unique_bus_name("U");
+        let un = self.new_un_kv;
+        let label = name.clone();
+        if let Some(id) = self.edit(|n| Ok::<_, EditError>(n.add_bus(name, un, pos))) {
+            self.selected = Some(Sel::Bus(id));
+            self.status = format!("Přidána přípojnice {label} ({un} kV)");
+        }
+    }
+
+    /// Parametry nové větve: trafo (pokud zadané), jinak vybraný kabel / obecné vedení. Vrací (druh, základ názvu, poznámka).
+    fn branch_spec(&self, trafo: Option<&'static TrafoType>) -> (BranchKind, String, String) {
+        let len_m = self.new_len_m;
+        if let Some(t) = trafo {
+            (BranchKind::Transformer(t.params.clone()), t.name.to_string(), String::new())
+        } else if let Some(c) = self.cable {
+            (BranchKind::Line(c.to_line(len_m / 1e3)), format!("{} ({} m)", c.name, tools::fmt_len_m(len_m)), String::new())
+        } else {
+            let n = NeutralParams { r_ohm_km: 0.387, x_ohm_km: 0.08 };
+            let p = LineParams {
+                length_km: len_m / 1e3,
+                r_ohm_km: 0.387,
+                x_ohm_km: 0.08,
+                i_max_a: Some(100.0),
+                neutral: Some(n),
+                pe: Some(n),
+                ..Default::default()
+            };
+            (BranchKind::Line(p), self.net.unique_branch_name("K"), " (kabel nevybrán, obecné parametry)".into())
+        }
+    }
+
+    /// Tlumivka / spínač pro spojení přípojnic `from`–`to`: vybraný typ z knihovny, jinak obecné parametry.
+    /// Vrací (druh, základ názvu, poznámka).
+    fn special_spec(&self, tool: Tool, un_kv: f64) -> (BranchKind, String, String) {
+        if tool == Tool::Reactor {
+            if let Some(v) = self.vlastni_s {
+                return (BranchKind::Reactor(v.to_reactor()), v.name.to_string(), String::new());
+            }
+            match self.reactor {
+                Some(t) => (BranchKind::Reactor(t.params.clone()), t.name.to_string(), String::new()),
+                None => (
+                    BranchKind::Reactor(ReactorParams { r_ohm: 0.005, x_ohm: 1.0, in_a: 630.0, un_kv }),
+                    self.net.unique_branch_name("TL"),
+                    " (tlumivka nevybrána, obecné parametry)".into(),
+                ),
+            }
+        } else {
+            match self.switch {
+                Some(t) => (BranchKind::Switch(t.params.clone()), t.name.to_string(), String::new()),
+                None => (
+                    BranchKind::Switch(SwitchParams { un_kv, in_a: 630.0, ..Default::default() }),
+                    self.net.unique_branch_name("Q"),
+                    " (spínač nevybrán, obecné parametry)".into(),
+                ),
+            }
+        }
+    }
+
+    /// Spojení nástrojem Tlumivka / Spínač (tah mezi přípojnicemi). Napětí musí sedět jako u vedení.
+    fn act_connect_special(&mut self, from: usize, to: usize, tool: Tool) {
+        if from == to {
+            self.status = "Vyber jiný uzel než výchozí.".into();
+            return;
+        }
+        let (ua, ub) = (self.net.buses[from].v_nom_kv, self.net.buses[to].v_nom_kv);
+        if logic::connect_kind(ua, ub) != logic::ConnKind::Line {
+            self.status = format!("Tlumivka a spínač spojují jen přípojnice stejného napětí ({ua} kV a {ub} kV).");
+            return;
+        }
+        let (kind, base, note) = self.special_spec(tool, ua);
+        let name = tools::unique_name(&base, |n| self.net.branches.iter().any(|b| b.name == n));
+        let (fp, tp) = self.nearest_ports(from, to);
+        let label = name.clone();
+        let znacka = if tool == Tool::Reactor { self.vlastni_s.and_then(|v| v.znacka.clone()) } else { None };
+        let res = self.edit(|n| {
+            let k = add_branch_ported(n, name, from, to, kind, fp, tp)?;
+            n.branches[k].znacka = znacka;
+            Ok(k)
+        });
+        if res.is_some() {
+            self.status = format!("Přidáno: {label}{note}");
+        }
+    }
+
+    /// Spojení nástrojem Vedení / Trafo: druh dán parametrem (trafo vždy z knihovny/výběru).
+    fn act_connect(&mut self, from: usize, to: usize, kind: logic::ConnKind) {
+        if from == to {
+            self.status = "Vyber jiný uzel než výchozí.".into();
+            return;
+        }
+        let trafo = match kind {
+            logic::ConnKind::Line => None,
+            logic::ConnKind::Trafo => {
+                let Some(t) = self.trafo else {
+                    self.status = "Nejdřív vyber trafo v knihovně.".into();
+                    return;
+                };
+                Some(t)
+            }
+        };
+        let (fp, tp) = self.nearest_ports(from, to);
+        self.connect_with(from, to, trafo, fp, tp);
+    }
+
+    /// Porty dvou přípojnic, které jsou k sobě nejblíž.
+    fn nearest_ports(&self, a: usize, b: usize) -> (Port, Port) {
+        let (xa, xb) = (self.net.buses[a].pos[0], self.net.buses[b].pos[0]);
+        (logic::nearest_port(xa, xb), logic::nearest_port(xb, xa))
+    }
+
+    /// Spojení tahem z portu: druh podle napětí, trafo vybrané nebo automaticky z knihovny.
+    fn act_link(&mut self, from: usize, fp: Port, to: usize, tp: Option<Port>) {
+        if from == to {
+            return;
+        }
+        let (ua, ub) = (self.net.buses[from].v_nom_kv, self.net.buses[to].v_nom_kv);
+        let trafo = match logic::connect_kind(ua, ub) {
+            logic::ConnKind::Line => None,
+            logic::ConnKind::Trafo => match logic::auto_trafo(ua, ub, self.trafo) {
+                Some(t) => Some(t),
+                None => {
+                    self.status =
+                        format!("Žádné trafo v knihovně pro {ua}/{ub} kV – vyber trafo nebo uprav napětí.");
+                    return;
+                }
+            },
+        };
+        // cíl na tělo přípojnice: port blíž ke zdrojovému portu
+        let tp = tp.unwrap_or_else(|| {
+            let sx = self.net.buses[from].pos[0] + logic::port_side(fp) * 60.0;
+            logic::nearest_port(self.net.buses[to].pos[0], sx)
+        });
+        self.connect_with(from, to, trafo, fp, tp);
+    }
+
+    fn connect_with(&mut self, from: usize, to: usize, trafo: Option<&'static TrafoType>, fp: Port, tp: Port) {
+        let (kind, base, note) = self.branch_spec(trafo);
+        let name = tools::unique_name(&base, |n| self.net.branches.iter().any(|b| b.name == n));
+        let label = name.clone();
+        if self.edit(|n| add_branch_ported(n, name, from, to, kind, fp, tp)).is_some() {
+            self.status = format!("Přidáno: {label}{note}");
+        }
+    }
+
+    /// Tah z portu do prázdna: nová přípojnice (stejné Un) + vedení, jeden krok zpět.
+    fn act_link_new(&mut self, from: usize, fp: Port, pos: [f32; 2]) {
+        let Some(un) = self.net.buses.get(from).map(|b| b.v_nom_kv) else { return };
+        let bus_name = self.net.unique_bus_name("U");
+        let (kind, base, note) = self.branch_spec(None);
+        let name = tools::unique_name(&base, |n| self.net.branches.iter().any(|b| b.name == n));
+        let label = bus_name.clone();
+        let res = self.edit(|n| {
+            let j = n.add_bus(bus_name, un, pos);
+            // nová přípojnice se připojí portem natočeným ke zdroji
+            let tp = logic::nearest_port(pos[0], n.buses[from].pos[0]);
+            match add_branch_ported(n, name, from, j, kind, fp, tp) {
+                Ok(_) => Ok(j),
+                Err(e) => {
+                    let _ = n.remove_bus(j);
+                    Err(e)
+                }
+            }
+        });
+        if let Some(j) = res {
+            self.selected = Some(Sel::Bus(j));
+            self.status = format!("Přidána přípojnice {label} a vedení{note}");
+        }
+    }
+
+    /// Nová zátěž: vybraná kompenzace z knihovny, jinak 3 kW na L1. Vrací (zátěž, název).
+    fn new_load(&self, bus: usize) -> (Load, String) {
+        let n = self.net.loads.len() + 1;
+        match (self.vlastni_z.filter(|v| v.chovani == Chovani::Zatez), self.kompenzace) {
+            (Some(v), _) => {
+                let name = format!("V{n} {}", v.name);
+                (v.to_load(name.clone(), bus), name)
+            }
+            (None, Some(k)) => {
+                let name = format!("K{n} {}", k.name);
+                (k.to_load(name.clone(), bus), name)
+            }
+            (None, None) => {
+                let name = format!("Z{n}");
+                (Load { name: name.clone(), bus, p_mw: 0.003, q_mvar: 0.0, conn: LoadConn::Phase(Ph::A), znacka: None }, name)
+            }
+        }
+    }
+
+    fn act_add_load(&mut self, bus: usize) {
+        let (load, name) = self.new_load(bus);
+        if self.edit(|n| n.add_load(load)).is_some() {
+            self.selected = Some(Sel::Bus(bus));
+            self.status = format!("Přidána zátěž {name}");
+        }
+    }
+
+    fn act_remove_bus(&mut self, i: usize) {
+        if self.edit(|n| n.remove_bus(i)).is_some() {
+            self.selected = None;
+            self.status = "Uzel smazán.".into();
+        }
+    }
+
+    fn act_remove_branch(&mut self, k: usize) {
+        if self.edit(|n| n.remove_branch(k)).is_some() {
+            self.selected = None;
+            self.status = "Větev smazána.".into();
+        }
+    }
+
+    fn apply(&mut self, act: Act) {
+        match act {
+            Act::Connect(a, b) if matches!(self.tool, Tool::Reactor | Tool::Switch) => {
+                self.act_connect_special(a, b, self.tool)
+            }
+            Act::Connect(a, b) => {
+                let kind = if self.tool == Tool::Trafo { logic::ConnKind::Trafo } else { logic::ConnKind::Line };
+                self.act_connect(a, b, kind)
+            }
+            Act::Link(a, fp, b, tp) => self.act_link(a, fp, b, tp),
+            Act::LinkNew(a, fp, p) => self.act_link_new(a, fp, p),
+            Act::Place(t, p, on) => self.act_place(t, p, on),
+            Act::RemoveBus(i) => self.act_remove_bus(i),
+            Act::RemoveBranch(k) => self.act_remove_branch(k),
+        }
+        self.fix_selection();
+    }
+}
+
+fn read_net(path: &str) -> Result<Network, String> {
+    let t = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    Network::from_ron(&t).map_err(|e| e.to_string())
+}
+
+fn empty_net() -> Network {
+    Network { name: "Nová síť".into(), base_mva: 100.0, f_hz: 50.0, buses: vec![], branches: vec![], loads: vec![], gens: vec![] }
+}
+
+/// Poloviční šířka přípojnice na obrazovce [px] a rozměry portů.
+const BUS_HALF_W: f32 = 50.0;
+const PORT_R: f32 = 5.0;
+const PORT_HIT_R: f32 = 9.0;
+const HINT_PORT: &str = "Táhni z uzlu na jinou přípojnici (nebo do prázdna = nová přípojnice)";
+const HINT_BODY: &str = "Táhni = posun přípojnice";
+const GREEN: Color32 = Color32::from_rgb(70, 180, 100);
+const ORANGE: Color32 = Color32::from_rgb(235, 160, 40);
+const RED: Color32 = Color32::from_rgb(220, 60, 60);
+const GRAY: Color32 = Color32::from_rgb(140, 140, 150);
+const BLUE: Color32 = Color32::from_rgb(90, 150, 220);
+
+/// Barva uzlu: ΔU (mez ±10 %) a nesymetrie (mez 2 %) podle ČSN EN 50160.
+fn bus_color(b: &PhaseBusResult) -> Color32 {
+    let d = b.worst_drop_pct().abs();
+    if d > 10.0 || b.vuf_pct > 2.0 {
+        RED
+    } else if d > 5.0 || b.vuf_pct > 1.0 {
+        ORANGE
+    } else {
+        GREEN
+    }
+}
+
+fn loading_color(pct: Option<f64>) -> Color32 {
+    match pct {
+        Some(p) if p > 100.0 => RED,
+        Some(p) if p > 80.0 => ORANGE,
+        Some(_) => BLUE,
+        None => GRAY,
+    }
+}
+
+fn ok_color(ok: bool) -> Color32 {
+    if ok {
+        GREEN
+    } else {
+        RED
+    }
+}
+
+fn fmt_u(volts: f64, nom_kv: f64) -> String {
+    if nom_kv < 1.0 {
+        format!("{volts:.1} V")
+    } else {
+        format!("{:.3} kV", volts / 1e3)
+    }
+}
+
+fn fmt_ka(ka: f64) -> String {
+    if ka.is_infinite() {
+        "∞".into()
+    } else if ka < 1.0 {
+        format!("{:.0} A", ka * 1e3)
+    } else {
+        format!("{ka:.2} kA")
+    }
+}
+
+fn conn_label(c: LoadConn) -> String {
+    match c {
+        LoadConn::Wye => "3f hvězda (Y)".into(),
+        LoadConn::Delta => "3f trojúhelník (D)".into(),
+        LoadConn::Phase(p) => format!("1f L{}–N", p.idx() + 1),
+        LoadConn::LineLine(a, b) => format!("2f L{}–L{}", a.idx() + 1, b.idx() + 1),
+    }
+}
+
+const CONNS: [LoadConn; 8] = [
+    LoadConn::Wye,
+    LoadConn::Delta,
+    LoadConn::Phase(Ph::A),
+    LoadConn::Phase(Ph::B),
+    LoadConn::Phase(Ph::C),
+    LoadConn::LineLine(Ph::A, Ph::B),
+    LoadConn::LineLine(Ph::B, Ph::C),
+    LoadConn::LineLine(Ph::C, Ph::A),
+];
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.handle_keys(ctx);
+        if !ctx.input(|i| i.pointer.any_down()) && !ctx.wants_keyboard_input() {
+            self.edit_open = false;
+        }
+        self.lf_warnings_window(ctx);
+        match vlastni_okno::okno(ctx, &mut self.vlastni_okno, &mut self.vlastni_chyba) {
+            vlastni_okno::Vysledek::Nic => {}
+            vlastni_okno::Vysledek::Zavrit => {
+                self.vlastni_okno = None;
+                self.vlastni_chyba = None;
+            }
+            vlastni_okno::Vysledek::Ulozeno(nazev) => {
+                self.vlastni_okno = None;
+                self.vlastni_chyba = None;
+                self.picker.search = nazev.clone();
+                self.status = format!("Vlastní součástka „{nazev}“ uložena do knihovny.");
+            }
+        }
+
+        egui::TopBottomPanel::top("top").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Soubor:");
+                ui.add(egui::TextEdit::singleline(&mut self.path).desired_width(240.0));
+                if ui.button("Nový").clicked() {
+                    self.new_network();
+                }
+                if ui.button("Otevřít").clicked() {
+                    self.open();
+                }
+                if ui.button("Uložit").clicked() {
+                    self.save();
+                }
+                ui.separator();
+                if ui.add_enabled(self.history.can_undo(), egui::Button::new("⬅")).on_hover_text("Zpět (Ctrl+Z)").clicked() {
+                    self.undo();
+                }
+                if ui.add_enabled(self.history.can_redo(), egui::Button::new("➡")).on_hover_text("Znovu (Ctrl+Shift+Z)").clicked() {
+                    self.redo();
+                }
+                ui.separator();
+                if ui.selectable_label(!self.multi, "Jednopólové").clicked() && self.multi {
+                    self.set_multi(false);
+                }
+                if ui.selectable_label(self.multi, "Vícepólové").clicked() && !self.multi {
+                    self.set_multi(true);
+                }
+                ui.separator();
+                if ui.button("Load flow (abc)").clicked() {
+                    self.solve_lf();
+                }
+                if !self.lf_warnings.is_empty()
+                    && ui
+                        .button(egui::RichText::new(format!("⚠ {}", self.lf_warnings.len())).color(Color32::from_rgb(230, 160, 40)))
+                        .on_hover_text("Upozornění z výpočtu")
+                        .clicked()
+                {
+                    self.show_lf_warnings = true;
+                }
+                if ui.button("Zkraty (60909)").clicked() {
+                    self.solve_sc();
+                }
+                ui.separator();
+                if self.lf.is_some() && ui.selectable_label(self.view == View::LoadFlow, "zobrazit LF").clicked() {
+                    self.view = View::LoadFlow;
+                }
+                if self.sc.is_some() && ui.selectable_label(self.view == View::ShortCircuit, "zobrazit zkraty").clicked() {
+                    self.view = View::ShortCircuit;
+                }
+                ui.separator();
+                ui.label(&self.status);
+            });
+        });
+
+        egui::SidePanel::left("tools").default_width(260.0).show(ctx, |ui| self.tools_panel(ui));
+
+        egui::SidePanel::right("props").default_width(370.0).show(ctx, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| match self.selected {
+                Some(Sel::Bus(i)) => self.bus_panel(ui, i),
+                Some(Sel::Branch(k)) => self.branch_panel(ui, k),
+                None => {
+                    ui.heading("Vlastnosti");
+                    ui.label("Klikni na uzel nebo na kolečko uprostřed větve.");
+                    ui.label("Tah po prázdném místě = posun plátna, kolečko = zoom.");
+                    self.summary(ui);
+                }
+            });
+        });
+
+        if self.lint_rev != Some(self.rev) {
+            self.lint_cache = self.net.lint();
+            self.lint_rev = Some(self.rev);
+        }
+        egui::TopBottomPanel::bottom("lint").show(ctx, |ui| {
+            let title = if self.lint_cache.is_empty() {
+                "Kontrola sítě".to_string()
+            } else {
+                format!("Kontrola sítě ({})", self.lint_cache.len())
+            };
+            egui::CollapsingHeader::new(title).default_open(true).show(ui, |ui| {
+                if self.lint_cache.is_empty() {
+                    ui.colored_label(GREEN, "Bez varování");
+                }
+                for w in &self.lint_cache {
+                    ui.colored_label(ORANGE, format!("⚠ {w}"));
+                }
+            });
+        });
+
+        egui::CentralPanel::default().show(ctx, |ui| self.canvas(ui));
+    }
+}
+
+impl App {
+    fn tools_panel(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Nástroje");
+        ui.add_enabled_ui(!self.multi, |ui| {
+            for t in Tool::ALL {
+                let clicked = if t.places() {
+                    // tah z panelu na plátno = vložení prvku
+                    ui.dnd_drag_source(egui::Id::new(("tool_dnd", t.label())), t, |ui| {
+                        ui.selectable_label(self.tool == t, t.label())
+                    })
+                    .inner
+                    .clicked()
+                } else {
+                    ui.selectable_label(self.tool == t, t.label()).clicked()
+                };
+                if clicked {
+                    self.set_tool(t);
+                }
+            }
+            ui.small("Prvek lze i přetáhnout myší na plátno.");
+        });
+        egui::CollapsingHeader::new("Legenda značek").show(ui, |ui| symbols::legend(ui));
+        ui.separator();
+        ui.heading("Knihovna");
+        if ui.button("+ Vlastní součástka").on_hover_text("Přidat vlastní součástku do knihovny").clicked() {
+            self.vlastni_chyba = None;
+            self.vlastni_okno = Some(Formular::default());
+        }
+        ui.label("Un nové přípojnice [kV]");
+        ui.add(egui::DragValue::new(&mut self.new_un_kv).speed(0.1).range(0.1..=1200.0));
+        ui.label("Délka nového kabelu [m]");
+        ui.add(egui::DragValue::new(&mut self.new_len_m).speed(1.0).range(0.1..=1e6));
+        if let Some(c) = self.cable {
+            ui.label(format!("Kabel: {}", library_picker::describe(Pick::Cable(c))));
+        }
+        if let Some(t) = self.trafo {
+            ui.label(format!("Trafo: {}", library_picker::describe(Pick::Trafo(t))));
+        }
+        if let Some(t) = self.reactor {
+            ui.label(format!("Tlumivka: {}", library_picker::describe(Pick::Reactor(t))));
+        }
+        if let Some(t) = self.switch {
+            ui.label(format!("Spínač: {}", library_picker::describe(Pick::Switch(t))));
+        }
+        // výběr, který mění chování nástrojů, jde zrušit
+        let clear = |ui: &mut egui::Ui, what: &str, text: String| -> bool {
+            ui.horizontal_wrapped(|ui| {
+                let x = ui.small_button("×").on_hover_text(format!("Zrušit výběr ({what})")).clicked();
+                ui.label(text);
+                x
+            })
+            .inner
+        };
+        if let Some(t) = self.ochrana {
+            if clear(ui, "ochrana", format!("Ochrana: {}", library_picker::describe(Pick::Ochrana(t)))) {
+                self.ochrana = None;
+            }
+        }
+        if let Some(t) = self.zdroj {
+            if clear(ui, "zdroj", format!("Zdroj: {}", library_picker::describe(Pick::Zdroj(t)))) {
+                self.zdroj = None;
+            }
+        }
+        if let Some(t) = self.vlastni_s {
+            if clear(ui, "vlastní sériový prvek", format!("Vlastní ({}): {} – použij nástroj Tlumivka", t.kategorie, t.name)) {
+                self.vlastni_s = None;
+            }
+        }
+        if let Some(t) = self.vlastni_z {
+            if clear(ui, "vlastní zátěž/zdroj", format!("Vlastní ({}): {} – klikni na přípojnici", t.kategorie, t.name)) {
+                self.vlastni_z = None;
+            }
+        }
+        if let Some(t) = self.kompenzace {
+            if clear(ui, "kompenzace", format!("Kompenzace (nástroj Zátěž): {}", library_picker::describe(Pick::Kompenzace(t)))) {
+                self.kompenzace = None;
+            }
+        }
+        ui.separator();
+        let current = match self.tool {
+            Tool::Trafo => self.trafo.map(Pick::Trafo),
+            Tool::Reactor if self.vlastni_s.is_some() => self.vlastni_s.map(Pick::Vlastni),
+            Tool::Reactor => self.reactor.map(Pick::Reactor),
+            Tool::Switch => self.switch.map(Pick::Switch),
+            Tool::Gen if self.vlastni_z.is_some_and(|v| v.chovani == Chovani::Zdroj) => self.vlastni_z.map(Pick::Vlastni),
+            Tool::Load if self.vlastni_z.is_some_and(|v| v.chovani == Chovani::Zatez) => self.vlastni_z.map(Pick::Vlastni),
+            Tool::Gen => self.zdroj.map(Pick::Zdroj),
+            Tool::Load => self.kompenzace.map(Pick::Kompenzace),
+            _ => self.cable.map(Pick::Cable),
+        };
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            if let Some(p) = library_picker::picker(ui, &mut self.picker, current) {
+                self.status = format!("Vybráno: {}", library_picker::describe(p));
+                match p {
+                    Pick::Cable(c) => self.cable = Some(c),
+                    Pick::Trafo(t) => self.trafo = Some(t),
+                    Pick::Reactor(t) => {
+                        self.reactor = Some(t);
+                        self.vlastni_s = None;
+                    }
+                    Pick::Vlastni(t) => {
+                        match t.chovani {
+                            Chovani::Seriovy => {
+                                self.vlastni_s = Some(t);
+                                self.tool = Tool::Reactor;
+                                self.status = format!("Vybráno: {} – tahem spoj dvě přípojnice", library_picker::describe(p));
+                            }
+                            Chovani::Zatez => {
+                                self.vlastni_z = Some(t);
+                                self.tool = Tool::Load;
+                                self.status = format!("Vybráno: {} – klikni na přípojnici", library_picker::describe(p));
+                            }
+                            Chovani::Zdroj => {
+                                self.vlastni_z = Some(t);
+                                self.tool = Tool::Gen;
+                                self.status = format!("Vybráno: {} – klikni na přípojnici", library_picker::describe(p));
+                            }
+                        }
+                    }
+                    Pick::Switch(t) => self.switch = Some(t),
+                    Pick::Ochrana(t) => {
+                        self.ochrana = Some(t);
+                        self.status = format!("Vybráno: {} – použij v panelu větve", library_picker::describe(p));
+                    }
+                    Pick::Zdroj(t) => {
+                        self.zdroj = Some(t);
+                        self.vlastni_z = None;
+                        self.tool = Tool::Gen;
+                        self.status = format!("Vybráno: {} – klikni na přípojnici", library_picker::describe(p));
+                    }
+                    Pick::Kompenzace(t) => {
+                        self.kompenzace = Some(t);
+                        self.vlastni_z = None;
+                        self.tool = Tool::Load;
+                        self.status = format!("Vybráno: {} – klikni na přípojnici", library_picker::describe(p));
+                    }
+                }
+            }
+        });
+    }
+}
+
+impl App {
+    fn bus_panel(&mut self, ui: &mut egui::Ui, i: usize) {
+        ui.heading("Uzel");
+        let before = self.net.clone();
+        let mut changed = false;
+        let bus = &mut self.net.buses[i];
+        changed |= ui.text_edit_singleline(&mut bus.name).changed();
+        ui.horizontal(|ui| {
+            ui.label("Un [kV]");
+            changed |= ui.add(egui::DragValue::new(&mut bus.v_nom_kv).speed(0.1).range(0.0..=1200.0)).changed();
+        });
+        ui.horizontal(|ui| {
+            let mut earthed = bus.earth_ohm.is_some();
+            if ui.checkbox(&mut earthed, "Uzemnění N").changed() {
+                bus.earth_ohm = earthed.then_some(2.0);
+                changed = true;
+            }
+            if let Some(r) = &mut bus.earth_ohm {
+                changed |= ui.add(egui::DragValue::new(r).speed(0.1).range(0.01..=1000.0).suffix(" Ω")).changed();
+            }
+        });
+        changed |= ui.checkbox(&mut bus.bond_n_pe, "Rozdělení PEN (spojka N–PE)").changed();
+        if let BusKind::Slack { .. } = bus.kind {
+            ui.label("Typ: napájecí síť (slack)");
+            ui.horizontal(|ui| {
+                let mut has = bus.sk_mva.is_some();
+                if ui.checkbox(&mut has, "S''k sítě").changed() {
+                    bus.sk_mva = has.then_some(1000.0);
+                    changed = true;
+                }
+                if let Some(sk) = &mut bus.sk_mva {
+                    changed |= ui.add(egui::DragValue::new(sk).speed(10.0).range(1.0..=1e6).suffix(" MVA")).changed();
+                }
+            });
+        } else {
+            ui.label(match bus.kind {
+                BusKind::Pv { .. } => "Typ: zdroj (PV), ve fázovém výpočtu jako PQ",
+                _ => "Typ: zátěžový uzel (PQ)",
+            });
+        }
+
+        let n_loads = self.net.loads.len();
+        let mut remove = None;
+        let mut cycle = None;
+        let sel_load = self.selected_load;
+        for (li, load) in self.net.loads.iter_mut().enumerate().filter(|(_, l)| l.bus == i) {
+            ui.separator();
+            if sel_load == Some(li) {
+                ui.colored_label(BLUE, "▶ vybraná ve vícepólovém schématu");
+            }
+            ui.horizontal(|ui| {
+                changed |= ui.add(egui::TextEdit::singleline(&mut load.name).desired_width(170.0)).changed();
+                if ui.small_button("✕").clicked() {
+                    remove = Some(li);
+                }
+            });
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt(("conn", li)).selected_text(conn_label(load.conn)).show_ui(ui, |ui| {
+                    for c in CONNS {
+                        changed |= ui.selectable_value(&mut load.conn, c, conn_label(c)).changed();
+                    }
+                });
+                if logic::next_phase(load.conn).is_some() && ui.button("Přepnout fázi").clicked() {
+                    cycle = Some(li);
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("P [kW]");
+                let mut p = load.p_mw * 1e3;
+                if ui.add(egui::DragValue::new(&mut p).speed(0.1).max_decimals(2)).changed() {
+                    load.p_mw = p / 1e3;
+                    changed = true;
+                }
+                ui.label("Q [kvar]");
+                let mut q = load.q_mvar * 1e3;
+                if ui.add(egui::DragValue::new(&mut q).speed(0.1).max_decimals(2)).changed() {
+                    load.q_mvar = q / 1e3;
+                    changed = true;
+                }
+            });
+        }
+        if let Some(li) = remove {
+            self.net.loads.remove(li);
+            changed = true;
+        }
+        if ui.button("+ Přidat zátěž").clicked() {
+            self.net.loads.push(Load { name: format!("Z{}", n_loads + 1), bus: i, p_mw: 0.003, q_mvar: 0.0, conn: LoadConn::Phase(Ph::A), znacka: None });
+            changed = true;
+        }
+        if changed {
+            self.commit_edit(before);
+        }
+        if let Some(li) = cycle {
+            self.cycle_load_phase(li);
+        }
+
+        if self.net.buses[i].v_nom_kv <= 1.0 {
+            self.earthing_ui(ui, i);
+        }
+
+        let kv = self.net.buses[i].v_nom_kv;
+        if let Some(b) = self.lf.as_ref().map(|r| &r.buses[i]) {
+            ui.separator();
+            ui.heading("Load flow");
+            egui::Grid::new("phases").striped(true).show(ui, |ui| {
+                for h in ["", "U L–N", "ΔU %", "úhel°"] {
+                    ui.label(h);
+                }
+                ui.end_row();
+                for k in 0..3 {
+                    ui.label(format!("L{}", k + 1));
+                    ui.label(fmt_u(b.u_ln_v[k], kv));
+                    let col = if b.drop_pct[k].abs() > 10.0 { RED } else if b.drop_pct[k].abs() > 5.0 { ORANGE } else { GREEN };
+                    ui.colored_label(col, format!("{:.2}", b.drop_pct[k]));
+                    ui.label(format!("{:.1}", b.angle_deg[k]));
+                    ui.end_row();
+                }
+            });
+            ui.label(format!("U sdružená: {} / {} / {}", fmt_u(b.u_ll_v[0], kv), fmt_u(b.u_ll_v[1], kv), fmt_u(b.u_ll_v[2], kv)));
+            if b.has_neutral {
+                ui.label(format!("Posun N proti zemi: {}", fmt_u(b.u_n_v, kv)));
+            }
+            ui.colored_label(ok_color(b.vuf_pct <= 2.0), format!("Nesymetrie U2/U1: {:.2} % (mez 2 %)", b.vuf_pct));
+        }
+        if let Some(s) = self.sc.as_ref().map(|r| &r.buses[i]) {
+            ui.separator();
+            ui.heading("Zkraty");
+            egui::Grid::new("sc").striped(true).show(ui, |ui| {
+                let row = |ui: &mut egui::Ui, a: &str, b: String| {
+                    ui.label(a);
+                    ui.label(b);
+                    ui.end_row();
+                };
+                row(ui, "Ik3 max", fmt_ka(s.ik3_max_ka));
+                row(ui, "ip (nárazový)", fmt_ka(s.ip_ka));
+                row(ui, "Ik3 min", fmt_ka(s.ik3_min_ka));
+                row(ui, "Ik2 min", fmt_ka(s.ik2_min_ka));
+                row(ui, &format!("Ik1 max ({})", s.k1_kind), fmt_ka(s.ik1_max_ka));
+                row(ui, &format!("Ik1 min ({})", s.k1_kind), fmt_ka(s.ik1_min_ka));
+                row(ui, "R/X", format!("{:.3}", s.r_x));
+                if let Some(z) = s.zs_ohm {
+                    row(ui, "Zs smyčka", format!("{z:.3} Ω"));
+                }
+                if let Some(e) = s.earthing {
+                    row(ui, "Soustava", e.label().to_string());
+                }
+            });
+        }
+    }
+
+    /// Volba a použití soustavy sítě (TN-C/TN-S/TN-C-S/TT/IT) pro NN uzel.
+    fn earthing_ui(&mut self, ui: &mut egui::Ui, i: usize) {
+        ui.separator();
+        ui.heading("Soustava sítě");
+        let detected = self.net.detect_earthing(i);
+        if self.earth_for != Some(i) {
+            self.earth_for = Some(i);
+            self.earth_sys = detected.unwrap_or(EarthingSystem::TnS);
+            self.earth_params = EarthingParams::default();
+            self.earth_changes.clear();
+        }
+        match detected {
+            Some(e) => ui.label(format!("Typ sítě: {} (zjištěno)", e.label())),
+            None => ui.label("Typ sítě: nezjištěno"),
+        };
+        egui::ComboBox::from_id_salt("earth_sys").selected_text(self.earth_sys.label()).show_ui(ui, |ui| {
+            for e in EarthingSystem::ALL {
+                ui.selectable_value(&mut self.earth_sys, e, e.label());
+            }
+        });
+        ui.small(self.earth_sys.describe());
+        let sys = self.earth_sys;
+        ui.horizontal(|ui| {
+            if sys != EarthingSystem::IT {
+                ui.label("RB [Ω]");
+                ui.add(egui::DragValue::new(&mut self.earth_params.rb_ohm).speed(0.1).range(0.01..=1000.0));
+            }
+            if matches!(sys, EarthingSystem::TT | EarthingSystem::IT) {
+                ui.label("RA [Ω]");
+                ui.add(egui::DragValue::new(&mut self.earth_params.ra_ohm).speed(0.5).range(0.01..=1000.0));
+            }
+        });
+        if matches!(sys, EarthingSystem::TnCS | EarthingSystem::TT) {
+            let island = self.net.galvanic_island(i);
+            let cur = self.earth_params.split_bus.and_then(|b| self.net.buses.get(b)).map(|b| b.name.clone());
+            egui::ComboBox::from_label("Místo rozdělení PEN")
+                .selected_text(cur.unwrap_or_else(|| "první uzel za zdrojem".into()))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.earth_params.split_bus, None, "první uzel za zdrojem");
+                    for b in island {
+                        if let Some(bus) = self.net.buses.get(b) {
+                            ui.selectable_value(&mut self.earth_params.split_bus, Some(b), bus.name.clone());
+                        }
+                    }
+                });
+        }
+        if ui.button("Použít na celou NN síť").clicked() {
+            let params = self.earth_params;
+            if let Some(changes) = self.edit(|n| n.apply_earthing(i, sys, params)) {
+                self.status = if changes.is_empty() { "Soustava nastavena.".into() } else { changes.join("; ") };
+                self.earth_changes = changes;
+            }
+        }
+        if !self.earth_changes.is_empty() {
+            egui::CollapsingHeader::new(format!("Provedené změny ({})", self.earth_changes.len())).show(ui, |ui| {
+                for c in &self.earth_changes {
+                    ui.small(c);
+                }
+            });
+        }
+    }
+
+    /// Volba portu větve (Střed / Vlevo / Vpravo). Vrací true při změně.
+    fn port_combo(ui: &mut egui::Ui, id: &str, port: &mut Option<Port>) -> bool {
+        let label = |p: Option<Port>| match p {
+            None => "Střed",
+            Some(Port::Left) => "Vlevo",
+            Some(Port::Right) => "Vpravo",
+        };
+        let mut changed = false;
+        egui::ComboBox::from_id_salt(id).selected_text(label(*port)).width(70.0).show_ui(ui, |ui| {
+            for p in [None, Some(Port::Left), Some(Port::Right)] {
+                changed |= ui.selectable_value(port, p, label(p)).changed();
+            }
+        });
+        changed
+    }
+
+    fn branch_panel(&mut self, ui: &mut egui::Ui, k: usize) {
+        ui.heading("Větev");
+        let before = self.net.clone();
+        let cable = self.cable;
+        let (lib_reactor, lib_switch) = (self.reactor, self.switch);
+        let lib_prot = self.ochrana;
+        let ik3_from = self.sc.as_ref().and_then(|r| r.buses.get(self.net.branches[k].from)).map(|b| b.ik3_max_ka);
+        let mut changed = false;
+        let from = self.net.buses[self.net.branches[k].from].name.clone();
+        let to = self.net.buses[self.net.branches[k].to].name.clone();
+        let br = &mut self.net.branches[k];
+        changed |= ui.text_edit_singleline(&mut br.name).changed();
+        ui.label(format!("{from} → {to}"));
+        ui.horizontal(|ui| {
+            ui.label("Připojení:");
+            changed |= Self::port_combo(ui, "port_from", &mut br.from_port);
+            ui.label("→");
+            changed |= Self::port_combo(ui, "port_to", &mut br.to_port);
+        });
+        match &mut br.kind {
+            BranchKind::Line(p) => {
+                egui::Grid::new("line").show(ui, |ui| {
+                    ui.label("Délka [m]");
+                    let mut m = p.length_km * 1e3;
+                    if ui.add(egui::DragValue::new(&mut m).speed(1.0).range(0.1..=5e6)).changed() {
+                        p.length_km = m / 1e3;
+                        changed = true;
+                    }
+                    ui.end_row();
+                    ui.label("R1 [Ω/km]");
+                    changed |= ui.add(egui::DragValue::new(&mut p.r_ohm_km).speed(0.01).range(0.0..=100.0)).changed();
+                    ui.end_row();
+                    ui.label("X1 [Ω/km]");
+                    changed |= ui.add(egui::DragValue::new(&mut p.x_ohm_km).speed(0.01).range(0.0..=10.0)).changed();
+                    ui.end_row();
+                    ui.label("Iz [A]");
+                    let mut iz = p.i_max_a.unwrap_or(0.0);
+                    if ui.add(egui::DragValue::new(&mut iz).speed(1.0).range(0.0..=1e5)).changed() {
+                        p.i_max_a = (iz > 0.0).then_some(iz);
+                        changed = true;
+                    }
+                    ui.end_row();
+                });
+                if ui
+                    .add_enabled(cable.is_some(), egui::Button::new("Použít vybraný kabel z knihovny"))
+                    .on_hover_text("Nahradí parametry vedení vybraným kabelem, délka i jistič zůstanou.")
+                    .clicked()
+                {
+                    if let Some(c) = cable {
+                        *p = c.to_line(p.length_km);
+                        changed = true;
+                    }
+                }
+                ui.label(match (p.neutral.is_some(), p.pe.is_some()) {
+                    (false, false) => "Vodiče: jen fáze (složky 0/1)",
+                    (true, false) => "Vodiče: fáze + N/PEN",
+                    (false, true) => "Vodiče: fáze + PE",
+                    (true, true) => "Vodiče: fáze + N + PE (TN-S)",
+                });
+            }
+            BranchKind::Reactor(p) => {
+                egui::Grid::new("reactor").show(ui, |ui| {
+                    ui.label("R [Ω]");
+                    changed |= ui.add(egui::DragValue::new(&mut p.r_ohm).speed(0.001).range(0.0..=1000.0)).changed();
+                    ui.end_row();
+                    ui.label("X [Ω]");
+                    changed |= ui.add(egui::DragValue::new(&mut p.x_ohm).speed(0.01).range(0.0..=1000.0)).changed();
+                    ui.end_row();
+                    ui.label("In [A]");
+                    changed |= ui.add(egui::DragValue::new(&mut p.in_a).speed(1.0).range(0.0..=1e5)).changed();
+                    ui.end_row();
+                    ui.label("Un [kV]");
+                    changed |= ui.add(egui::DragValue::new(&mut p.un_kv).speed(0.1).range(0.0..=1200.0)).changed();
+                    ui.end_row();
+                });
+                if ui
+                    .add_enabled(lib_reactor.is_some(), egui::Button::new("Použít vybranou tlumivku z knihovny"))
+                    .on_hover_text("Nahradí parametry tlumivky vybraným typem z knihovny.")
+                    .clicked()
+                {
+                    if let Some(t) = lib_reactor {
+                        *p = t.params.clone();
+                        changed = true;
+                    }
+                }
+                ui.label("Jen sériová impedance R + jX (bez N/PE a příčné admitance, Z0 = Z1).");
+            }
+            BranchKind::Switch(p) => {
+                egui::ComboBox::from_label("Druh").selected_text(p.kind.label()).show_ui(ui, |ui| {
+                    for k in SwitchKind::ALL {
+                        changed |= ui.selectable_value(&mut p.kind, k, k.label()).changed();
+                    }
+                });
+                egui::Grid::new("switch").show(ui, |ui| {
+                    ui.label("Un [kV]");
+                    changed |= ui.add(egui::DragValue::new(&mut p.un_kv).speed(0.1).range(0.0..=1200.0)).changed();
+                    ui.end_row();
+                    ui.label("In [A]");
+                    changed |= ui.add(egui::DragValue::new(&mut p.in_a).speed(1.0).range(0.0..=1e5)).changed();
+                    ui.end_row();
+                    ui.label("Icw [kA]");
+                    changed |= ui.add(egui::DragValue::new(&mut p.icw_ka).speed(0.5).range(0.0..=300.0)).changed();
+                    ui.end_row();
+                    ui.label("Icn [kA]");
+                    changed |= ui.add(egui::DragValue::new(&mut p.icn_ka).speed(0.5).range(0.0..=300.0)).changed();
+                    ui.end_row();
+                });
+                let (txt, col) = if p.closed { ("Stav: zapnuto", GREEN) } else { ("Stav: VYPNUTO (větev se nepočítá)", RED) };
+                ui.colored_label(col, txt);
+                if ui.button(if p.closed { "Vypnout" } else { "Zapnout" }).clicked() {
+                    p.closed = !p.closed;
+                    changed = true;
+                }
+                if ui
+                    .add_enabled(lib_switch.is_some(), egui::Button::new("Použít vybraný spínač z knihovny"))
+                    .on_hover_text("Nahradí parametry vybraným typem z knihovny, stav zapnuto/vypnuto zůstane.")
+                    .clicked()
+                {
+                    if let Some(t) = lib_switch {
+                        let closed = p.closed;
+                        *p = t.params.clone();
+                        p.closed = closed;
+                        changed = true;
+                    }
+                }
+                if let Some(ik) = ik3_from.filter(|ik| ik.is_finite()) {
+                    let need = format!("Ik3 max na začátku {ik:.1} kA");
+                    if p.kind == SwitchKind::CircuitBreaker && p.icn_ka > 0.0 {
+                        ui.colored_label(ok_color(p.icn_ka >= ik), format!("Vypínací schopnost Icn {:.1} kA ≥ {need}", p.icn_ka));
+                    } else if p.icw_ka > 0.0 {
+                        ui.colored_label(ok_color(p.icw_ka >= ik), format!("Výdržný proud Icw {:.1} kA ≥ {need}", p.icw_ka));
+                    }
+                }
+            }
+            BranchKind::Transformer(t) => {
+                ui.label(format!("{} MVA, {}/{} kV, uk {} %, Pk {} kW", t.s_mva, t.u_hv_kv, t.u_lv_kv, t.uk_pct, t.pk_kw));
+                egui::ComboBox::from_label("Skupina spojení").selected_text(format!("{:?}", t.vector_group)).show_ui(ui, |ui| {
+                    for vg in ems_model::VectorGroup::ALL {
+                        changed |= ui.selectable_value(&mut t.vector_group, vg, format!("{vg:?}")).changed();
+                    }
+                });
+            }
+        }
+
+        ui.separator();
+        let mut has = br.protection.is_some();
+        if ui.checkbox(&mut has, "Jistič na začátku větve").changed() {
+            br.protection = has.then_some(Protection { kind: ProtKind::Mcb(McbCurve::B), in_a: 16.0, icn_ka: 10.0, rcd_ma: None });
+            changed = true;
+        }
+        if let Some(o) = lib_prot {
+            if ui
+                .button("Použít vybranou ochranu z knihovny")
+                .on_hover_text(library_picker::describe(Pick::Ochrana(o)))
+                .clicked()
+            {
+                br.protection = Some(o.protection);
+                changed = true;
+            }
+        }
+        if let Some(p) = &mut br.protection {
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt("curve").selected_text(match p.kind {
+                    ProtKind::Mcb(c) => format!("{c:?}"),
+                    ProtKind::FuseGg => "gG".to_string(),
+                }).width(50.0).show_ui(ui, |ui| {
+                    for c in McbCurve::ALL {
+                        changed |= ui.selectable_value(&mut p.kind, ProtKind::Mcb(c), format!("{c:?}")).changed();
+                    }
+                    changed |= ui.selectable_value(&mut p.kind, ProtKind::FuseGg, "gG").changed();
+                });
+                changed |= ui.add(egui::DragValue::new(&mut p.in_a).speed(1.0).range(0.5..=6300.0).prefix("In ").suffix(" A")).changed();
+                changed |= ui.add(egui::DragValue::new(&mut p.icn_ka).speed(0.5).range(1.0..=150.0).prefix("Icn ").suffix(" kA")).changed();
+            });
+            ui.horizontal(|ui| {
+                let mut rcd = p.rcd_ma.is_some();
+                if ui.checkbox(&mut rcd, "Proudový chránič (RCD)").changed() {
+                    p.rcd_ma = rcd.then_some(30.0);
+                    changed = true;
+                }
+                if let Some(ma) = &mut p.rcd_ma {
+                    egui::ComboBox::from_id_salt("rcd_ma").selected_text(format!("IΔn {ma:.0} mA")).show_ui(ui, |ui| {
+                        for v in logic::RCD_MA {
+                            changed |= ui.selectable_value(ma, v, format!("{v:.0} mA")).changed();
+                        }
+                    });
+                }
+            });
+        }
+        if changed {
+            self.commit_edit(before);
+        }
+
+        if let Some(r) = self.lf.as_ref().map(|r| &r.branches[k]) {
+            ui.separator();
+            ui.heading("Load flow");
+            let i = if matches!(self.net.branches[k].kind, BranchKind::Transformer(_)) { &r.i_to_a } else { &r.i_from_a };
+            ui.label(format!("I L1/L2/L3: {:.1} / {:.1} / {:.1} A", i[0], i[1], i[2]));
+            if let Some(n) = r.i_n_a {
+                ui.label(format!("I N: {n:.1} A"));
+            }
+            if let Some(pe) = r.i_pe_a {
+                ui.label(format!("I PE: {pe:.1} A"));
+            }
+            ui.label(format!("P = {:.2} kW, ztráty {:.2} kW", r.p_from_mw * 1e3, r.loss_mw * 1e3));
+            if let Some(p) = r.loading_pct {
+                ui.colored_label(loading_color(Some(p)), format!("Zatížení {p:.1} %"));
+            }
+            if let Some(prot) = self.net.branches[k].protection {
+                let ib = r.max_phase_a();
+                ui.colored_label(ok_color(ib <= prot.in_a), format!("Ib = {ib:.1} A ≤ In = {} A", prot.in_a));
+            }
+        }
+        if let Some(c) = self.sc.as_ref().and_then(|r| r.checks.iter().find(|c| c.branch == k)) {
+            ui.separator();
+            ui.heading("Kontrola jističe");
+            ui.colored_label(
+                ok_color(c.disconnects),
+                format!(
+                    "Odpojení do {} s: Ik1min na konci {:.0} A ≥ Ia {:.0} A",
+                    c.t_req_s.to_string().replace('.', ","),
+                    c.ik1_min_a,
+                    c.ia_a
+                ),
+            );
+            ui.colored_label(ok_color(c.icn_ok), "Vypínací schopnost Icn ≥ Ik max na začátku");
+            if let Some(ok) = c.in_le_iz {
+                ui.colored_label(ok_color(ok), "Ochrana proti přetížení I2 ≤ 1,45·Iz");
+            }
+            if let Some(ok) = c.rcd_ok {
+                ui.colored_label(ok_color(ok), if ok { "RCD: chrání (IΔn dostatečně citlivý)" } else { "RCD: nechrání" });
+            }
+            if !c.note.is_empty() {
+                ui.label(&c.note);
+            }
+            if !c.disconnects {
+                ui.label("Tip: zkrať vedení, zvětši průřez, nebo dej jistič s nižším Ia / proudový chránič.");
+            }
+        }
+    }
+
+    fn summary(&self, ui: &mut egui::Ui) {
+        match self.view {
+            View::LoadFlow => {
+                let Some(r) = &self.lf else { return };
+                ui.separator();
+                ui.heading("Větve");
+                egui::Grid::new("branches").striped(true).show(ui, |ui| {
+                    for h in ["Větev", "L1 A", "L2 A", "L3 A", "N A", "zat. %"] {
+                        ui.label(h);
+                    }
+                    ui.end_row();
+                    for (b, res) in self.net.branches.iter().zip(&r.branches) {
+                        let i = if matches!(b.kind, BranchKind::Transformer(_)) { &res.i_to_a } else { &res.i_from_a };
+                        ui.label(&b.name);
+                        for k in 0..3 {
+                            ui.label(format!("{:.1}", i[k]));
+                        }
+                        ui.label(res.i_n_a.map(|x| format!("{x:.1}")).unwrap_or_else(|| "-".into()));
+                        let pct = res.loading_pct.map(|p| format!("{p:.1}")).unwrap_or_else(|| "-".into());
+                        ui.colored_label(loading_color(res.loading_pct), pct);
+                        ui.end_row();
+                    }
+                });
+                ui.label(format!("Ze soustavy: {:.3} MW / {:.3} Mvar", r.slack_p_mw, r.slack_q_mvar));
+            }
+            View::ShortCircuit => {
+                let Some(r) = &self.sc else { return };
+                ui.separator();
+                ui.heading("Zkraty");
+                egui::Grid::new("scsum").striped(true).show(ui, |ui| {
+                    for h in ["Uzel", "Ik3 max", "Ik1 min", "Zs"] {
+                        ui.label(h);
+                    }
+                    ui.end_row();
+                    for (b, s) in self.net.buses.iter().zip(&r.buses) {
+                        ui.label(&b.name);
+                        ui.label(fmt_ka(s.ik3_max_ka));
+                        ui.label(fmt_ka(s.ik1_min_ka));
+                        ui.label(s.zs_ohm.map(|z| format!("{z:.3} Ω")).unwrap_or_else(|| "-".into()));
+                        ui.end_row();
+                    }
+                });
+                ui.separator();
+                ui.heading("Jističe");
+                for c in &r.checks {
+                    let br = &self.net.branches[c.branch];
+                    let p = br.protection.unwrap();
+                    ui.colored_label(
+                        ok_color(c.ok()),
+                        format!("{} {}: Ik1min {:.0} A / Ia {:.0} A", br.name, p.label(), c.ik1_min_a, c.ia_a),
+                    );
+                }
+            }
+            View::None => {}
+        }
+    }
+
+    /// Vícepólové schéma: kreslí `multiline::draw`, klik vybírá uzel/větev/zátěž.
+    fn canvas_multi(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, origin: Vec2) {
+        use multiline::Hit;
+        let selected = match (self.selected_load, self.selected) {
+            (Some(l), _) => Some(Hit::Load(l)),
+            (None, Some(Sel::Bus(b))) => Some(Hit::Bus(b)),
+            (None, Some(Sel::Branch(k))) => Some(Hit::Branch(k)),
+            _ => None,
+        };
+        let dark = ui.visuals().dark_mode;
+        let hit = {
+            let ctx = multiline::MlCtx { net: &self.net, lf: self.lf.as_ref(), origin, zoom: self.zoom, dark, selected };
+            multiline::draw(ui, painter, &ctx)
+        };
+        let double = ui.input(|i| i.pointer.button_double_clicked(PointerButton::Primary));
+        match hit {
+            Some(Hit::Bus(b)) => {
+                self.selected = Some(Sel::Bus(b));
+                self.selected_load = None;
+            }
+            Some(Hit::Branch(k)) => {
+                self.selected = Some(Sel::Branch(k));
+                self.selected_load = None;
+            }
+            Some(Hit::Load(l)) => {
+                if let Some(bus) = self.net.loads.get(l).map(|x| x.bus) {
+                    self.selected = Some(Sel::Bus(bus));
+                    self.selected_load = Some(l);
+                    if double {
+                        self.cycle_load_phase(l);
+                    }
+                }
+            }
+            None => {}
+        }
+        self.fix_selection();
+    }
+
+    fn canvas(&mut self, ui: &mut egui::Ui) {
+        let (resp, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
+        let canvas_rect = resp.rect;
+        // posun plochy: tah levým na prázdném místě (prvky mají přednost), nebo pravým / prostředním
+        if resp.dragged_by(PointerButton::Primary)
+            || resp.dragged_by(PointerButton::Secondary)
+            || resp.dragged_by(PointerButton::Middle)
+        {
+            self.pan += resp.drag_delta();
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        }
+        // zoom kolem kurzoru (kolečko / pinch)
+        if let Some(hp) = ui.input(|i| i.pointer.hover_pos()).filter(|p| canvas_rect.contains(*p)) {
+            let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+            let factor = pinch * (scroll * 0.0015).exp();
+            if (factor - 1.0).abs() > 1e-6 {
+                let (pan, zoom) = view::zoom_at(self.pan, self.zoom, hp - canvas_rect.min, factor);
+                self.pan = pan;
+                self.zoom = zoom;
+            }
+        }
+        let zoom = self.zoom;
+        let origin = canvas_rect.min.to_vec2() + self.pan;
+        let to_screen = |p: [f32; 2]| view::world_to_screen(p, origin, zoom);
+        // bod připojení větve: port na konci přípojnice (obrazovkové px), nebo střed
+        let attach = |p: [f32; 2], port: Option<Port>| -> Pos2 {
+            let c = to_screen(p);
+            let q = logic::attach_point([c.x, c.y], port, BUS_HALF_W);
+            Pos2::new(q[0], q[1])
+        };
+        let pointer = ui.input(|i| i.pointer.latest_pos());
+        let mut act: Option<Act> = None;
+        if resp.clicked() {
+            self.selected = None;
+            self.selected_load = None;
+            if !self.multi && self.tool.places() {
+                if let Some(p) = resp.interact_pointer_pos() {
+                    act = Some(Act::Place(self.tool, view::snap_pos(view::screen_to_world(p, origin, zoom)), None));
+                }
+            }
+        }
+        let text_col = ui.visuals().text_color();
+        let font = FontId::proportional(12.0);
+        let small = FontId::proportional(11.0);
+        let lf = if self.view == View::LoadFlow { self.lf.as_ref() } else { None };
+        let sc = if self.view == View::ShortCircuit { self.sc.as_ref() } else { None };
+
+        // mřížka
+        let mut step = view::GRID * zoom;
+        while step < 8.0 {
+            step *= 2.0;
+        }
+        let grid_col = ui.visuals().faint_bg_color;
+        let mut x = canvas_rect.left() + (origin.x - canvas_rect.left()).rem_euclid(step);
+        while x < canvas_rect.right() {
+            painter.line_segment([Pos2::new(x, canvas_rect.top()), Pos2::new(x, canvas_rect.bottom())], Stroke::new(1.0_f32, grid_col));
+            x += step;
+        }
+        let mut y = canvas_rect.top() + (origin.y - canvas_rect.top()).rem_euclid(step);
+        while y < canvas_rect.bottom() {
+            painter.line_segment([Pos2::new(canvas_rect.left(), y), Pos2::new(canvas_rect.right(), y)], Stroke::new(1.0_f32, grid_col));
+            y += step;
+        }
+        let hint = if self.multi { "Vícepólové schéma: klik = vybrat, dvojklik na 1f zátěž = další fáze" } else { self.tool.hint() };
+        painter.text(canvas_rect.left_top() + Vec2::new(8.0, 6.0), Align2::LEFT_TOP, hint, small.clone(), text_col);
+
+        if self.multi {
+            self.canvas_multi(ui, &painter, origin);
+            return;
+        }
+        let scale = zoom.clamp(0.5, 2.0);
+        let bg = ui.visuals().panel_fill;
+
+        // větve
+        let mut new_sel = None;
+        for (k, br) in self.net.branches.iter().enumerate() {
+            let a = attach(self.net.buses[br.from].pos, br.from_port);
+            let b = attach(self.net.buses[br.to].pos, br.to_port);
+            let res = lf.and_then(|r| r.branches.get(k));
+            let check = sc.and_then(|r| r.checks.iter().find(|c| c.branch == k));
+            let col = match (res, check) {
+                (Some(r), _) => loading_color(r.loading_pct),
+                (_, Some(c)) => ok_color(c.ok()),
+                _ => GRAY,
+            };
+            let sty = symbols::Sty { stroke: Stroke::new(2.5_f32, col), bg, scale };
+            let len = (b - a).length();
+            let dir = if len > 0.1 { (b - a) / len } else { Vec2::Y };
+            let mid = a + (b - a) * 0.5;
+            let normal = Vec2::new(-dir.y, dir.x) * 28.0;
+            let mut name = br.name.clone();
+            match &br.kind {
+                BranchKind::Transformer(t) => {
+                    let half = (22.0 * scale).min(len * 0.5);
+                    let hv_first = self.net.buses[br.from].v_nom_kv >= self.net.buses[br.to].v_nom_kv;
+                    let (p1, p2) = (mid - dir * half, mid + dir * half);
+                    painter.line_segment([a, p1], sty.stroke);
+                    painter.line_segment([p2, b], sty.stroke);
+                    let (hv, lv) = if hv_first { (p1, p2) } else { (p2, p1) };
+                    symbols::transformer(&painter, hv, lv, t.vector_group, &sty);
+                    name = format!("{name}  {:?}", t.vector_group);
+                }
+                BranchKind::Reactor(p) => {
+                    match &br.znacka {
+                        Some(z) => symbols::znacka_serial(&painter, a, b, z, &sty),
+                        None => symbols::reactor(&painter, a, b, &sty),
+                    }
+                    name = format!("{name}  X {:.2} Ω", p.x_ohm);
+                    let selected = self.selected == Some(Sel::Branch(k));
+                    painter.circle_filled(mid + normal * 0.45, if selected { 5.0 } else { 2.5 }, if selected { text_col } else { col });
+                }
+                BranchKind::Switch(p) => {
+                    symbols::switch(&painter, a, b, p.kind, p.closed, &sty);
+                    name = format!("{name}  {}{}", p.kind.label(), if p.closed { "" } else { " (vypnuto)" });
+                    let selected = self.selected == Some(Sel::Branch(k));
+                    painter.circle_filled(mid + normal * 0.45, if selected { 5.0 } else { 2.5 }, if selected { text_col } else { col });
+                }
+                BranchKind::Line(p) => {
+                    let (kf, kt) = (self.net.buses[br.from].v_nom_kv, self.net.buses[br.to].v_nom_kv);
+                    let (n, pe) = (p.neutral.is_some(), p.pe.is_some());
+                    let cond = symbols::Conductors { phases: 3, n, pe, pen: logic::is_pen(n, pe, kf, kt) };
+                    let kind = if p.overhead { symbols::LineKind::Overhead } else { symbols::LineKind::Cable };
+                    symbols::line(&painter, a, b, kind, cond, &sty);
+                    // úchyt pro výběr větve
+                    let selected = self.selected == Some(Sel::Branch(k));
+                    painter.circle_filled(mid, if selected { 6.0 } else { 3.5 }, if selected { text_col } else { col });
+                }
+            }
+            let hit = ui.interact(Rect::from_center_size(mid, Vec2::splat(22.0)), ui.id().with(("br", k)), Sense::click());
+            if hit.clicked() {
+                if self.tool == Tool::Delete {
+                    act = Some(Act::RemoveBranch(k));
+                } else {
+                    new_sel = Some(Sel::Branch(k));
+                    self.selected_load = None;
+                }
+            }
+            // ochrana (jistič / pojistka + případně RCD) 20 % od začátku větve
+            if let Some(p) = br.protection {
+                let at = a + (b - a) * 0.2;
+                let box_col = check.map(|c| ok_color(c.ok())).unwrap_or(text_col);
+                let psty = symbols::Sty { stroke: Stroke::new(1.8_f32, box_col), bg, scale };
+                match p.kind {
+                    ProtKind::Mcb(_) => symbols::mcb(&painter, at, dir, &psty),
+                    ProtKind::FuseGg => symbols::fuse(&painter, at, dir, &psty),
+                }
+                let mut label = p.label();
+                if let Some(ma) = p.rcd_ma {
+                    symbols::rcd(&painter, at + dir * (18.0 * scale), dir, &psty);
+                    label = format!("{label} + RCD {ma:.0} mA");
+                }
+                painter.text(at + normal * 0.9, Align2::CENTER_CENTER, label, small.clone(), box_col);
+            }
+            painter.text(mid + normal, Align2::CENTER_CENTER, name, small.clone(), text_col);
+            if let Some(r) = res {
+                let pct = r.loading_pct.map(|p| format!(" | {p:.0} %")).unwrap_or_default();
+                let n = r.neutral_a().filter(|x| *x > 0.05).map(|x| format!(" | N {x:.1} A")).unwrap_or_default();
+                painter.text(mid - normal, Align2::CENTER_CENTER, format!("max {:.1} A{n}{pct}", r.max_phase_a()), small.clone(), col);
+            }
+            if let Some(c) = check {
+                let t = if c.disconnects { "vypne".to_string() } else { format!("NEVYPNE {:.0} < {:.0} A", c.ik1_min_a, c.ia_a) };
+                painter.text(mid - normal, Align2::CENTER_CENTER, t, small.clone(), ok_color(c.ok()));
+            }
+        }
+
+        // uzly
+        let bus_rects: Vec<Rect> =
+            self.net.buses.iter().map(|b| Rect::from_center_size(to_screen(b.pos), Vec2::new(2.0 * BUS_HALF_W, 8.0))).collect();
+        // přípojnice pod kurzorem: tělo (+6 px) nebo některý z jejích portů
+        let target_at = |p: Pos2| -> Option<usize> {
+            bus_rects.iter().position(|b| {
+                b.expand(6.0).contains(p)
+                    || [-1.0_f32, 1.0].iter().any(|&side| {
+                        let c = b.center();
+                        let pp = logic::port_pos([c.x, c.y], side, BUS_HALF_W);
+                        Pos2::new(pp[0], pp[1]).distance(p) <= PORT_HIT_R
+                    })
+            })
+        };
+        // port přípojnice `j` přímo pod kurzorem
+        let port_at = |j: usize, p: Pos2| -> Option<Port> {
+            let c = bus_rects[j].center();
+            [-1.0_f32, 1.0].into_iter().find_map(|side| {
+                let pp = logic::port_pos([c.x, c.y], side, BUS_HALF_W);
+                (Pos2::new(pp[0], pp[1]).distance(p) <= PORT_HIT_R).then(|| logic::side_port(side))
+            })
+        };
+        let mut hover_hint: Option<&'static str> = None;
+        for i in 0..self.net.buses.len() {
+            let rect = bus_rects[i];
+            let r = ui.interact(rect.expand(6.0), ui.id().with(("bus", i)), Sense::click_and_drag());
+            // porty (uzly) na obou koncích; registrované po těle přípojnice, takže mají přednost
+            let mut port_hover = [false; 2];
+            if self.tool != Tool::Delete {
+                for (s, side) in [-1.0_f32, 1.0].into_iter().enumerate() {
+                    let c = rect.center();
+                    let pp = logic::port_pos([c.x, c.y], side, BUS_HALF_W);
+                    let pr = ui.interact(
+                        Rect::from_center_size(Pos2::new(pp[0], pp[1]), Vec2::splat(2.0 * PORT_HIT_R)),
+                        ui.id().with(("port", i, s)),
+                        Sense::click_and_drag(),
+                    );
+                    port_hover[s] = pr.hovered() || pr.dragged();
+                    if pr.hovered() || pr.dragged() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+                        hover_hint = Some(HINT_PORT);
+                    }
+                    if pr.drag_started_by(PointerButton::Primary) {
+                        self.link_from = Some(i);
+                        self.link_side = Some(side);
+                    }
+                    if pr.drag_stopped() && self.link_side.is_some() {
+                        let from = self.link_from.take();
+                        self.link_side = None;
+                        if let (Some(from), Some(p)) = (from, pointer.filter(|p| canvas_rect.contains(*p))) {
+                            let fp = logic::side_port(side);
+                            match target_at(p) {
+                                Some(j) if j == from => {}
+                                Some(j) => act = Some(Act::Link(from, fp, j, port_at(j, p))),
+                                None => {
+                                    act = Some(Act::LinkNew(
+                                        from,
+                                        fp,
+                                        view::snap_pos(view::screen_to_world(p, origin, zoom)),
+                                    ))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let on_port = port_hover[0] || port_hover[1];
+            // posun přípojnice tahem: všechny nástroje kromě Mazat a Vedení/Trafo (tam tah = spojení)
+            if !matches!(self.tool, Tool::Delete | Tool::Line | Tool::Trafo | Tool::Reactor | Tool::Switch) {
+                if r.hovered() && !on_port {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+                    hover_hint = Some(HINT_BODY);
+                }
+                if r.drag_started_by(PointerButton::Primary) {
+                    self.history.push(self.net.clone());
+                }
+                if r.drag_started() || r.clicked() {
+                    new_sel = Some(Sel::Bus(i));
+                    self.selected_load = None;
+                }
+                if r.dragged_by(PointerButton::Primary) {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                    let d = r.drag_delta() / zoom;
+                    self.net.buses[i].pos[0] += d.x;
+                    self.net.buses[i].pos[1] += d.y;
+                }
+                if r.drag_stopped() {
+                    let p = self.net.buses[i].pos;
+                    self.net.buses[i].pos = view::snap_pos(p);
+                    self.rev += 1;
+                }
+            }
+            match self.tool {
+                Tool::Line | Tool::Trafo | Tool::Reactor | Tool::Switch => {
+                    if r.drag_started_by(PointerButton::Primary) {
+                        if self.tool == Tool::Trafo && self.trafo.is_none() {
+                            self.status = "Nejdřív vyber trafo v knihovně.".into();
+                        } else {
+                            if self.tool == Tool::Line && self.cable.is_none() {
+                                self.status = "Kabel nevybrán, použiju obecné parametry.".into();
+                            }
+                            self.link_from = Some(i);
+                            self.link_side = None;
+                        }
+                    }
+                    if r.drag_stopped() && self.link_side.is_none() {
+                        if let (Some(from), Some(p)) = (self.link_from.take(), pointer) {
+                            if let Some(to) = target_at(p) {
+                                act = Some(Act::Connect(from, to));
+                            }
+                        }
+                    }
+                    // klik bez tahu = odbočka / trafo z této přípojnice (tlumivka a spínač jen tahem)
+                    if r.clicked() && matches!(self.tool, Tool::Line | Tool::Trafo) {
+                        act = Some(Act::Place(self.tool, self.net.buses[i].pos, Some(i)));
+                    }
+                }
+                Tool::Load | Tool::Gen => {
+                    if r.clicked() {
+                        act = Some(Act::Place(self.tool, self.net.buses[i].pos, Some(i)));
+                    }
+                }
+                Tool::Delete => {
+                    if r.clicked() {
+                        act = Some(Act::RemoveBus(i));
+                    }
+                }
+                Tool::Select | Tool::Bus => {}
+            }
+            let rect = Rect::from_center_size(to_screen(self.net.buses[i].pos), Vec2::new(2.0 * BUS_HALF_W, 8.0));
+            let bus = &self.net.buses[i];
+            let lres = lf.and_then(|r| r.buses.get(i));
+            let sres = sc.and_then(|r| r.buses.get(i));
+            let col = match (lres, sres) {
+                (Some(b), _) => bus_color(b),
+                (_, Some(_)) => BLUE,
+                _ => GRAY,
+            };
+            symbols::busbar(
+                &painter,
+                rect.left_center(),
+                rect.right_center(),
+                &symbols::Sty { stroke: Stroke::new(5.0_f32, col), bg, scale },
+            );
+            if self.tool != Tool::Delete {
+                let is_target = self.link_from.is_some_and(|f| f != i) && pointer.and_then(target_at) == Some(i);
+                for (s, side) in [-1.0_f32, 1.0].into_iter().enumerate() {
+                    let c = rect.center();
+                    let pp = logic::port_pos([c.x, c.y], side, BUS_HALF_W);
+                    let pc = Pos2::new(pp[0], pp[1]);
+                    let fill = if port_hover[s] || is_target { GREEN } else { bg };
+                    painter.circle_filled(pc, PORT_R, fill);
+                    painter.circle_stroke(pc, PORT_R, Stroke::new(1.5_f32, col));
+                }
+            }
+            if self.selected == Some(Sel::Bus(i)) || new_sel == Some(Sel::Bus(i)) {
+                painter.rect_stroke(rect.expand(3.0), 3.0_f32, Stroke::new(1.5_f32, text_col), egui::StrokeKind::Outside);
+            }
+            let is_slack = matches!(bus.kind, BusKind::Slack { .. });
+            let label = if is_slack { format!("{}  (síť)", bus.name) } else { bus.name.clone() };
+            if is_slack {
+                symbols::grid_infeed(&painter, rect.center_top(), &symbols::Sty { stroke: Stroke::new(2.0_f32, text_col), bg, scale });
+                painter.text(rect.left_top() + Vec2::new(0.0, -6.0), Align2::LEFT_BOTTOM, label, font.clone(), text_col);
+            } else {
+                painter.text(rect.center_top() - Vec2::new(0.0, 6.0), Align2::CENTER_BOTTOM, label, font.clone(), text_col);
+            }
+
+            // značky pod přípojnicí: uzemnění, rozdělení PEN, generátory, zátěže
+            enum Below {
+                Earth,
+                ProtEarth,
+                PenSplit,
+                Gen(Option<ems_model::Znacka>),
+                Load(LoadConn, Option<ems_model::Znacka>),
+            }
+            let mut items: Vec<Below> = Vec::new();
+            if bus.earth_ohm.is_some() {
+                items.push(if logic::bus_uses_pe(&self.net, i) { Below::ProtEarth } else { Below::Earth });
+            }
+            if bus.bond_n_pe {
+                items.push(Below::PenSplit);
+            }
+            items.extend(self.net.gens.iter().filter(|g| g.bus == i).map(|g| Below::Gen(g.znacka.clone())));
+            items.extend(self.net.loads.iter().filter(|l| l.bus == i).map(|l| Below::Load(l.conn, l.znacka.clone())));
+            let bsty = symbols::Sty { stroke: Stroke::new(1.8_f32, text_col), bg, scale };
+            for (it, dx) in items.iter().zip(logic::spread(items.len(), 90.0)) {
+                let at = rect.center_bottom() + Vec2::new(dx, 0.0);
+                match it {
+                    Below::Earth => symbols::earth(&painter, at, &bsty),
+                    Below::ProtEarth => symbols::protective_earth(&painter, at, &bsty),
+                    Below::PenSplit => symbols::pen_split(&painter, at, &bsty),
+                    Below::Gen(Some(z)) | Below::Load(_, Some(z)) => symbols::znacka_below(&painter, at, z, &bsty),
+                    Below::Gen(None) => symbols::generator(&painter, at, &bsty),
+                    Below::Load(c, None) => symbols::load(&painter, at, *c, &bsty),
+                }
+            }
+            let text_y = if items.is_empty() { 6.0 } else { 6.0 + 60.0 * scale };
+            let below = rect.center_bottom() + Vec2::new(0.0, text_y);
+            if let Some(b) = lres {
+                let (lo, hi) = b.u_ln_v.iter().fold((f64::MAX, 0.0_f64), |(lo, hi), &u| (lo.min(u), hi.max(u)));
+                let u = if (hi - lo) / hi.max(1e-9) < 1e-3 {
+                    fmt_u(hi, bus.v_nom_kv)
+                } else {
+                    format!("{}…{}", fmt_u(lo, bus.v_nom_kv), fmt_u(hi, bus.v_nom_kv))
+                };
+                painter.text(below, Align2::CENTER_TOP, format!("{u}  ΔU {:.2} %  nesym {:.2} %", b.worst_drop_pct(), b.vuf_pct), small.clone(), col);
+            }
+            if let Some(s) = sres {
+                let zs = s.zs_ohm.map(|z| format!("  Zs {z:.3} Ω")).unwrap_or_default();
+                painter.text(
+                    below,
+                    Align2::CENTER_TOP,
+                    format!("Ik3 {}  Ik1min {}{zs}", fmt_ka(s.ik3_max_ka), fmt_ka(s.ik1_min_ka)),
+                    small.clone(),
+                    text_col,
+                );
+            }
+        }
+
+        // tažení z portu / těla mimo plátno nebo zrušené: zahodit
+        if self.link_from.is_some() && !ui.input(|i| i.pointer.primary_down()) {
+            self.link_from = None;
+            self.link_side = None;
+        }
+        // nápověda při najetí na přípojnici / port
+        if let Some(h) = hover_hint {
+            if self.status != h {
+                self.status = h.into();
+            }
+            self.hover_hint = Some(h);
+        } else if let Some(h) = self.hover_hint.take() {
+            if self.status == h {
+                self.status = self.tool.hint().into();
+            }
+        }
+
+        // přetažení nástroje z panelu na plátno
+        if let Some(p) = pointer.filter(|p| canvas_rect.contains(*p)) {
+            if let Some(t) = resp.dnd_hover_payload::<Tool>() {
+                let on = target_at(p);
+                if let Some(j) = on {
+                    painter.rect_stroke(bus_rects[j].expand(4.0), 3.0_f32, Stroke::new(2.0_f32, GREEN), egui::StrokeKind::Outside);
+                }
+                let what = if on.is_some() { "připojit k přípojnici" } else { "vložit sem" };
+                painter.text(p + Vec2::new(14.0, 14.0), Align2::LEFT_TOP, format!("{} – {what}", t.label()), small.clone(), text_col);
+            }
+            if let Some(t) = resp.dnd_release_payload::<Tool>() {
+                let on = target_at(p);
+                let pos = match on {
+                    Some(j) => self.net.buses[j].pos,
+                    None => view::snap_pos(view::screen_to_world(p, origin, zoom)),
+                };
+                self.tool = *t;
+                act = Some(Act::Place(*t, pos, on));
+            }
+        }
+
+        // gumová čára při tažení nové větve
+        if let (Some(from), Some(p)) = (self.link_from, pointer) {
+            if let Some(fr) = bus_rects.get(from) {
+                let start = match self.link_side {
+                    Some(side) => {
+                        let c = fr.center();
+                        let pp = logic::port_pos([c.x, c.y], side, BUS_HALF_W);
+                        Pos2::new(pp[0], pp[1])
+                    }
+                    None => fr.center(),
+                };
+                painter.line_segment([start, p], Stroke::new(2.0_f32, BLUE));
+                if let Some(t) = target_at(p).filter(|t| *t != from) {
+                    painter.rect_stroke(bus_rects[t].expand(4.0), 3.0_f32, Stroke::new(2.0_f32, GREEN), egui::StrokeKind::Outside);
+                }
+            }
+        }
+
+        if new_sel.is_some() {
+            self.selected = new_sel;
+        }
+        if let Some(a) = act {
+            self.apply(a);
+        }
+    }
+}
+
+/// Přidá větev a nastaví porty podle skutečného from/to (trafo se může otočit VN↔NN).
+fn add_branch_ported(
+    n: &mut Network,
+    name: String,
+    from: usize,
+    to: usize,
+    kind: BranchKind,
+    fp: Port,
+    tp: Port,
+) -> Result<usize, EditError> {
+    let k = n.add_branch(name, from, to, kind)?;
+    let (a, b) = if n.branches[k].from == from { (fp, tp) } else { (tp, fp) };
+    n.set_branch_ports(k, Some(a), Some(b))?;
+    Ok(k)
+}
+
+#[cfg(test)]
+mod port_tests {
+    use super::*;
+    use ems_model::TrafoParams;
+
+    #[test]
+    fn ported_trafo_keeps_ports_after_swap() {
+        let mut n = Network::new_empty("t", 22.0);
+        let lv = n.add_bus("NN".into(), 0.4, [0.0, 200.0]);
+        let t = BranchKind::Transformer(TrafoParams { s_mva: 0.4, u_hv_kv: 22.0, u_lv_kv: 0.4, uk_pct: 4.0, pk_kw: 4.6, ..Default::default() });
+        // tah z NN (port vlevo) na VN (port vpravo) → trafo se otočí na VN→NN
+        let k = add_branch_ported(&mut n, "T".into(), lv, 0, t, Port::Left, Port::Right).unwrap();
+        let b = &n.branches[k];
+        assert_eq!((b.from, b.to), (0, lv));
+        assert_eq!((b.from_port, b.to_port), (Some(Port::Right), Some(Port::Left)));
+    }
+
+    #[test]
+    fn ported_line() {
+        let mut n = Network::new_empty("t", 0.4);
+        let u = n.add_bus("U1".into(), 0.4, [300.0, 100.0]);
+        let k = add_branch_ported(&mut n, "K".into(), 0, u, BranchKind::Line(LineParams::default()), Port::Right, Port::Left).unwrap();
+        assert_eq!((n.branches[k].from_port, n.branches[k].to_port), (Some(Port::Right), Some(Port::Left)));
+    }
+}

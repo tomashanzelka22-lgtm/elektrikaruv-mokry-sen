@@ -1,0 +1,10 @@
+[package]
+name = "ems-model"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+num-complex.workspace = true
+serde.workspace = true
+ron.workspace = true
+thiserror.workspace = true

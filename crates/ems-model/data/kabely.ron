@@ -1,0 +1,323 @@
+// Vestavěná knihovna kabelů a vedení.
+//
+// rady:   řady výrobců; parametry se dopočítají z norem (viz library.rs).
+//         varianty = [(počet žil, [průřezy mm²]), ...]
+//         3 žíly = L+N+PE, 4 žíly = 3L+PEN, 5 žil = 3L+N+PE, 1 žíla = jednožilový VN.
+// kabely: jednotlivé položky s ručně zadanými parametry (r, x [Ω/km], b [µS/km], iz [A]).
+//
+// Všechny hodnoty jsou typické (overeno: false). Před reálným návrhem ověř v katalogu výrobce.
+(
+    rady: [
+        // ---------------- NN Cu, PVC (0,6/1 kV)
+        (vyrobce: "NKT", rada: "1-CYKY-J", konstrukce: NnPvc, material: Cu, varianty: [
+            (3, [1.5, 2.5, 4.0, 6.0, 10.0]),
+            (4, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+            (5, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0]),
+        ], zdroj: "https://www.nkt.com/products-solutions/low-voltage-cable/1-kv-cables/1-cyky: datasheet 1-CYKY potvrzuje jen 10-240 mm2 (3x10, 4x10-240, 5x10-120); menší průřezy v něm nejsou, neověřeno", overeno: false),
+        (vyrobce: "Prakab", rada: "1-CYKY-J", konstrukce: NnPvc, material: Cu, varianty: [
+            (3, [1.5, 2.5, 4.0, 6.0, 10.0]),
+            (4, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+            (5, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0]),
+        ], zdroj: "nedohledáno v katalogu (katalog Prakab 2023 na ielektra.cz uvádí pro 1-CYKY jen velké průřezy, malé jsou nejspíš v jiné části)", overeno: false),
+        (vyrobce: "Nexans", rada: "NYY-J", konstrukce: NnPvc, material: Cu, varianty: [
+            (3, [1.5, 2.5, 4.0, 6.0, 10.0]),
+            (4, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+            (5, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0]),
+        ], zdroj: "nedohledáno v katalogu (stránka NYY 0,6/1 kV existuje, tabulka průřezů nedostupná)", overeno: false),
+        (vyrobce: "Prysmian", rada: "NYY-J", konstrukce: NnPvc, material: Cu, varianty: [
+            (3, [1.5, 2.5, 4.0, 6.0, 10.0]),
+            (4, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+            (5, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0]),
+        ], zdroj: "nedohledáno v katalogu (datasheet je obrázek bez textu)", overeno: false),
+
+        // ---------------- NN Cu, XLPE (0,6/1 kV)
+        (vyrobce: "Prakab", rada: "1-CXKH-R-J", konstrukce: NnXlpe, material: Cu, varianty: [
+            (3, [4.0, 6.0, 10.0]),
+            (4, [2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+            (5, [2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0]),
+        ], zdroj: "https://www.ielektra.cz/static/_user/uploads/stahuj/katalog-prakab-2023.bm6ao.pdf (katalog Prakab 2023)", overeno: true),
+        (vyrobce: "NKT", rada: "1-CXKH-R-J", konstrukce: NnXlpe, material: Cu, varianty: [
+            (3, [1.5, 2.5, 4.0, 6.0, 10.0]),
+            (4, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+            (5, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0]),
+        ]),
+        (vyrobce: "Nexans", rada: "N2XY-J", konstrukce: NnXlpe, material: Cu, varianty: [
+            (3, [1.5, 2.5, 4.0, 6.0, 10.0]),
+            (4, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+            (5, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0]),
+        ]),
+        (vyrobce: "Prysmian", rada: "N2XY-J", konstrukce: NnXlpe, material: Cu, varianty: [
+            (3, [1.5, 2.5, 4.0, 6.0, 10.0]),
+            (4, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+            (5, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0]),
+        ]),
+
+        // ---------------- NN Al (3L+PEN)
+        (vyrobce: "NKT", rada: "1-AYKY-J", konstrukce: NnPvc, material: Al, varianty: [
+            (4, [16.0, 25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+        ], zdroj: "https://nkt.widen.net/content/4v74hn89ux/pdf/Datasheet_1_AYKY_CS_10182.pdf (stránka https://www.nkt.com/products-solutions/low-voltage-cable/1-kv-cables/1-ayky)", overeno: true),
+        (vyrobce: "Prakab", rada: "1-AYKY-J", konstrukce: NnPvc, material: Al, varianty: [
+            (4, [16.0, 25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+        ], zdroj: "https://www.ielektra.cz/static/_user/uploads/stahuj/katalog-prakab-2023.bm6ao.pdf (katalog Prakab 2023)", overeno: true),
+        (vyrobce: "Nexans", rada: "NAYY-J", konstrukce: NnPvc, material: Al, varianty: [
+            (4, [25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+        ], zdroj: "nedohledáno v katalogu", overeno: false),
+        (vyrobce: "Prysmian", rada: "NAYY-J", konstrukce: NnPvc, material: Al, varianty: [
+            (4, [25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+        ], zdroj: "nedohledáno v katalogu", overeno: false),
+        (vyrobce: "Nexans", rada: "NA2XY-J", konstrukce: NnXlpe, material: Al, varianty: [
+            (4, [25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+        ]),
+        (vyrobce: "Prysmian", rada: "NA2XY-J", konstrukce: NnXlpe, material: Al, varianty: [
+            (4, [25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+        ]),
+
+        // ---------------- NN venkovní izolovaný svazek
+        (vyrobce: "NKT", rada: "AES", konstrukce: NnSvazek, material: Al, varianty: [
+            (4, [16.0, 25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0]),
+        ], zdroj: "nedohledáno v katalogu", overeno: false),
+
+        // ---------------- VN 12/20 kV, jednožilové Al, trojlístek v zemi
+        (vyrobce: "NKT", rada: "22-AXEKVCEY", konstrukce: Vn20Xlpe, material: Al, varianty: [
+            (1, [50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0, 300.0, 400.0, 500.0, 630.0]),
+        ], zdroj: "https://nkt.widen.net/content/igw5rkjb1a/pdf/22-AXEKCEDSCZENMV_MV_DS_CS-EN.pdf (NKT 22-AXEKCE, 12/20 kV, 1x50..630; dnešní označení řady)", overeno: true),
+        (vyrobce: "Nexans", rada: "NA2XS(F)2Y", konstrukce: Vn20Xlpe, material: Al, varianty: [
+            (1, [50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0, 300.0, 400.0, 500.0, 630.0]),
+        ], zdroj: "nedohledáno v katalogu", overeno: false),
+        (vyrobce: "Prysmian", rada: "NA2XS(F)2Y", konstrukce: Vn20Xlpe, material: Al, varianty: [
+            (1, [50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0, 300.0, 400.0, 500.0, 630.0]),
+        ], zdroj: "nedohledáno v katalogu", overeno: false),
+        (vyrobce: "Nexans", rada: "N2XS(F)2Y", konstrukce: Vn20Xlpe, material: Cu, varianty: [
+            (1, [50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0, 300.0]),
+        ]),
+
+        // ---------------- další výrobci a řady
+        (vyrobce: "Draka", rada: "NYY-J", konstrukce: NnPvc, material: Cu, varianty: [
+            (3, [1.5, 2.5, 4.0, 6.0, 10.0]),
+            (4, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+            (5, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0]),
+        ]),
+        (vyrobce: "Lapp", rada: "NYY-J", konstrukce: NnPvc, material: Cu, varianty: [
+            (3, [1.5, 2.5, 4.0, 6.0, 10.0]),
+            (4, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+            (5, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0]),
+        ]),
+        (vyrobce: "Eland Cables", rada: "NYY-J", konstrukce: NnPvc, material: Cu, varianty: [
+            (3, [1.5, 2.5, 4.0, 6.0, 10.0]),
+            (4, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+            (5, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0]),
+        ]),
+        (vyrobce: "Kabex", rada: "NYY-J", konstrukce: NnPvc, material: Cu, varianty: [
+            (3, [1.5, 2.5, 4.0, 6.0, 10.0]),
+            (4, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+            (5, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0]),
+        ]),
+        (vyrobce: "Helukabel", rada: "NYY-J", konstrukce: NnPvc, material: Cu, varianty: [
+            (3, [1.5, 2.5, 4.0, 6.0, 10.0]),
+            (4, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+            (5, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0]),
+        ]),
+        (vyrobce: "Top Cable", rada: "NYY-J", konstrukce: NnPvc, material: Cu, varianty: [
+            (3, [1.5, 2.5, 4.0, 6.0, 10.0]),
+            (4, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+            (5, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0]),
+        ]),
+        (vyrobce: "General Cable", rada: "NYY-J", konstrukce: NnPvc, material: Cu, varianty: [
+            (3, [1.5, 2.5, 4.0, 6.0, 10.0]),
+            (4, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+            (5, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0]),
+        ]),
+        (vyrobce: "Tele-Fonika Kable", rada: "NYY-J", konstrukce: NnPvc, material: Cu, varianty: [
+            (3, [1.5, 2.5, 4.0, 6.0, 10.0]),
+            (4, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+            (5, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0]),
+        ]),
+        (vyrobce: "Elkond", rada: "CYKY-J", konstrukce: NnPvc, material: Cu, varianty: [
+            (3, [1.5, 2.5, 4.0, 6.0, 10.0]),
+            (4, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+            (5, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0]),
+        ]),
+        (vyrobce: "Tele-Fonika Kable", rada: "YKY", konstrukce: NnPvc, material: Cu, varianty: [
+            (3, [1.5, 2.5, 4.0, 6.0, 10.0]),
+            (4, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+            (5, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0]),
+        ]),
+        (vyrobce: "NKT", rada: "NYY-J", konstrukce: NnPvc, material: Cu, varianty: [
+            (3, [1.5, 2.5, 4.0, 6.0, 10.0]),
+            (4, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+            (5, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0]),
+        ]),
+        (vyrobce: "Draka", rada: "N2XY-J", konstrukce: NnXlpe, material: Cu, varianty: [
+            (3, [1.5, 2.5, 4.0, 6.0, 10.0]),
+            (4, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+            (5, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0]),
+        ]),
+        (vyrobce: "Helukabel", rada: "N2XY-J", konstrukce: NnXlpe, material: Cu, varianty: [
+            (3, [1.5, 2.5, 4.0, 6.0, 10.0]),
+            (4, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+            (5, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0]),
+        ]),
+        (vyrobce: "Top Cable", rada: "N2XY-J", konstrukce: NnXlpe, material: Cu, varianty: [
+            (3, [1.5, 2.5, 4.0, 6.0, 10.0]),
+            (4, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+            (5, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0]),
+        ]),
+        (vyrobce: "General Cable", rada: "N2XY-J", konstrukce: NnXlpe, material: Cu, varianty: [
+            (3, [1.5, 2.5, 4.0, 6.0, 10.0]),
+            (4, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+            (5, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0]),
+        ]),
+        (vyrobce: "Lapp", rada: "N2XY-J", konstrukce: NnXlpe, material: Cu, varianty: [
+            (3, [1.5, 2.5, 4.0, 6.0, 10.0]),
+            (4, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+            (5, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0]),
+        ]),
+        (vyrobce: "NKT", rada: "N2XY-J", konstrukce: NnXlpe, material: Cu, varianty: [
+            (3, [1.5, 2.5, 4.0, 6.0, 10.0]),
+            (4, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+            (5, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0]),
+        ]),
+        (vyrobce: "Tele-Fonika Kable", rada: "N2XY-J", konstrukce: NnXlpe, material: Cu, varianty: [
+            (3, [1.5, 2.5, 4.0, 6.0, 10.0]),
+            (4, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+            (5, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0]),
+        ]),
+        (vyrobce: "Eland Cables", rada: "N2XY-J", konstrukce: NnXlpe, material: Cu, varianty: [
+            (3, [1.5, 2.5, 4.0, 6.0, 10.0]),
+            (4, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+            (5, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0]),
+        ]),
+        (vyrobce: "Kabex", rada: "1-CXKH-R-J", konstrukce: NnXlpe, material: Cu, varianty: [
+            (3, [1.5, 2.5, 4.0, 6.0, 10.0]),
+            (4, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+            (5, [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0]),
+        ]),
+        (vyrobce: "Draka", rada: "NAYY-J", konstrukce: NnPvc, material: Al, varianty: [
+            (4, [25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+        ]),
+        (vyrobce: "Lapp", rada: "NAYY-J", konstrukce: NnPvc, material: Al, varianty: [
+            (4, [25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+        ]),
+        (vyrobce: "Helukabel", rada: "NAYY-J", konstrukce: NnPvc, material: Al, varianty: [
+            (4, [25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+        ]),
+        (vyrobce: "Top Cable", rada: "NAYY-J", konstrukce: NnPvc, material: Al, varianty: [
+            (4, [25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+        ]),
+        (vyrobce: "General Cable", rada: "NAYY-J", konstrukce: NnPvc, material: Al, varianty: [
+            (4, [25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+        ]),
+        (vyrobce: "Eland Cables", rada: "NAYY-J", konstrukce: NnPvc, material: Al, varianty: [
+            (4, [25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+        ]),
+        (vyrobce: "Tele-Fonika Kable", rada: "YAKY", konstrukce: NnPvc, material: Al, varianty: [
+            (4, [16.0, 25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+        ]),
+        (vyrobce: "Elkond", rada: "AYKY-J", konstrukce: NnPvc, material: Al, varianty: [
+            (4, [16.0, 25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+        ]),
+        (vyrobce: "Kabex", rada: "1-AYKY-J", konstrukce: NnPvc, material: Al, varianty: [
+            (4, [16.0, 25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+        ]),
+        (vyrobce: "Draka", rada: "NA2XY-J", konstrukce: NnXlpe, material: Al, varianty: [
+            (4, [25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+        ]),
+        (vyrobce: "Helukabel", rada: "NA2XY-J", konstrukce: NnXlpe, material: Al, varianty: [
+            (4, [25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+        ]),
+        (vyrobce: "Top Cable", rada: "NA2XY-J", konstrukce: NnXlpe, material: Al, varianty: [
+            (4, [25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+        ]),
+        (vyrobce: "NKT", rada: "NA2XY-J", konstrukce: NnXlpe, material: Al, varianty: [
+            (4, [25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+        ]),
+        (vyrobce: "Tele-Fonika Kable", rada: "NA2XY-J", konstrukce: NnXlpe, material: Al, varianty: [
+            (4, [25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]),
+        ]),
+        (vyrobce: "Draka", rada: "AES", konstrukce: NnSvazek, material: Al, varianty: [
+            (4, [16.0, 25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0]),
+        ]),
+        (vyrobce: "Prakab", rada: "AES", konstrukce: NnSvazek, material: Al, varianty: [
+            (4, [16.0, 25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0]),
+        ]),
+        (vyrobce: "Tele-Fonika Kable", rada: "AES", konstrukce: NnSvazek, material: Al, varianty: [
+            (4, [16.0, 25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0]),
+        ]),
+        (vyrobce: "Top Cable", rada: "AES", konstrukce: NnSvazek, material: Al, varianty: [
+            (4, [16.0, 25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0]),
+        ]),
+        (vyrobce: "Draka", rada: "NA2XS(F)2Y", konstrukce: Vn20Xlpe, material: Al, varianty: [
+            (1, [50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0, 300.0, 400.0, 500.0, 630.0]),
+        ]),
+        (vyrobce: "Tele-Fonika Kable", rada: "NA2XS(F)2Y", konstrukce: Vn20Xlpe, material: Al, varianty: [
+            (1, [50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0, 300.0, 400.0, 500.0, 630.0]),
+        ]),
+        (vyrobce: "Top Cable", rada: "NA2XS(F)2Y", konstrukce: Vn20Xlpe, material: Al, varianty: [
+            (1, [50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0, 300.0, 400.0, 500.0, 630.0]),
+        ]),
+        (vyrobce: "General Cable", rada: "NA2XS(F)2Y", konstrukce: Vn20Xlpe, material: Al, varianty: [
+            (1, [50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0, 300.0, 400.0, 500.0, 630.0]),
+        ]),
+        (vyrobce: "Helukabel", rada: "NA2XS(F)2Y", konstrukce: Vn20Xlpe, material: Al, varianty: [
+            (1, [50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0, 300.0, 400.0, 500.0, 630.0]),
+        ]),
+        (vyrobce: "NKT", rada: "N2XS(F)2Y", konstrukce: Vn20Xlpe, material: Cu, varianty: [
+            (1, [50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0, 300.0]),
+        ]),
+        (vyrobce: "Prysmian", rada: "N2XS(F)2Y", konstrukce: Vn20Xlpe, material: Cu, varianty: [
+            (1, [50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0, 300.0]),
+        ]),
+        (vyrobce: "Draka", rada: "N2XS(F)2Y", konstrukce: Vn20Xlpe, material: Cu, varianty: [
+            (1, [50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0, 300.0]),
+        ]),
+        (vyrobce: "Tele-Fonika Kable", rada: "N2XS(F)2Y", konstrukce: Vn20Xlpe, material: Cu, varianty: [
+            (1, [50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0, 300.0]),
+        ]),
+        (vyrobce: "Top Cable", rada: "N2XS(F)2Y", konstrukce: Vn20Xlpe, material: Cu, varianty: [
+            (1, [50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0, 300.0]),
+        ]),
+        (vyrobce: "General Cable", rada: "N2XS(F)2Y", konstrukce: Vn20Xlpe, material: Cu, varianty: [
+            (1, [50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0, 300.0]),
+        ]),
+        (vyrobce: "Helukabel", rada: "N2XS(F)2Y", konstrukce: Vn20Xlpe, material: Cu, varianty: [
+            (1, [50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0, 300.0]),
+        ]),
+    ],
+
+    kabely: [
+        // ---------------- obecné typické hodnoty (původní knihovna)
+        (vyrobce: "Obecné (typické)", nazev: "CYKY 3×1,5", skupina: "NN Cu kabel", r: 12.1, x: 0.100, iz: 18.0, n: true, pe: true, un_kv: 0.4),
+        (vyrobce: "Obecné (typické)", nazev: "CYKY 3×2,5", skupina: "NN Cu kabel", r: 7.41, x: 0.094, iz: 25.0, n: true, pe: true, un_kv: 0.4),
+        (vyrobce: "Obecné (typické)", nazev: "CYKY 5×1,5", skupina: "NN Cu kabel", r: 12.1, x: 0.100, iz: 18.0, n: true, pe: true, un_kv: 0.4),
+        (vyrobce: "Obecné (typické)", nazev: "CYKY 5×2,5", skupina: "NN Cu kabel", r: 7.41, x: 0.094, iz: 25.0, n: true, pe: true, un_kv: 0.4),
+        (vyrobce: "Obecné (typické)", nazev: "CYKY 5×4", skupina: "NN Cu kabel", r: 4.61, x: 0.090, iz: 34.0, n: true, pe: true, un_kv: 0.4),
+        (vyrobce: "Obecné (typické)", nazev: "CYKY 5×6", skupina: "NN Cu kabel", r: 3.08, x: 0.086, iz: 43.0, n: true, pe: true, un_kv: 0.4),
+        (vyrobce: "Obecné (typické)", nazev: "CYKY 5×10", skupina: "NN Cu kabel", r: 1.83, x: 0.082, iz: 60.0, n: true, pe: true, un_kv: 0.4),
+        (vyrobce: "Obecné (typické)", nazev: "CYKY 5×16", skupina: "NN Cu kabel", r: 1.15, x: 0.080, iz: 80.0, n: true, pe: true, un_kv: 0.4),
+        (vyrobce: "Obecné (typické)", nazev: "CYKY 4×25", skupina: "NN Cu kabel", r: 0.727, x: 0.079, iz: 101.0, n: true, un_kv: 0.4),
+        (vyrobce: "Obecné (typické)", nazev: "CYKY 4×35", skupina: "NN Cu kabel", r: 0.524, x: 0.078, iz: 126.0, n: true, un_kv: 0.4),
+        (vyrobce: "Obecné (typické)", nazev: "CYKY 4×50", skupina: "NN Cu kabel", r: 0.387, x: 0.077, iz: 153.0, n: true, un_kv: 0.4),
+        (vyrobce: "Obecné (typické)", nazev: "AYKY 4×50", skupina: "NN Al kabel", r: 0.641, x: 0.077, iz: 120.0, n: true, un_kv: 0.4),
+        (vyrobce: "Obecné (typické)", nazev: "AYKY 4×95", skupina: "NN Al kabel", r: 0.320, x: 0.075, iz: 185.0, n: true, un_kv: 0.4),
+        (vyrobce: "Obecné (typické)", nazev: "AYKY 4×150", skupina: "NN Al kabel", r: 0.206, x: 0.074, iz: 240.0, n: true, un_kv: 0.4),
+        (vyrobce: "Obecné (typické)", nazev: "AYKY 4×240", skupina: "NN Al kabel", r: 0.125, x: 0.073, iz: 320.0, n: true, un_kv: 0.4),
+        (vyrobce: "Obecné (typické)", nazev: "AES 4×16", skupina: "NN venkovní", r: 1.91, x: 0.100, iz: 75.0, n: true, un_kv: 0.4),
+        (vyrobce: "Obecné (typické)", nazev: "AES 4×25", skupina: "NN venkovní", r: 1.20, x: 0.100, iz: 100.0, n: true, un_kv: 0.4),
+        (vyrobce: "Obecné (typické)", nazev: "AES 4×35", skupina: "NN venkovní", r: 0.868, x: 0.100, iz: 125.0, n: true, un_kv: 0.4),
+        (vyrobce: "Obecné (typické)", nazev: "AES 4×70", skupina: "NN venkovní", r: 0.443, x: 0.100, iz: 190.0, n: true, un_kv: 0.4),
+        (vyrobce: "Obecné (typické)", nazev: "22-AXEKVCEY 1×120", skupina: "VN 22 kV kabel", r: 0.253, x: 0.119, b: 72.0, iz: 285.0, un_kv: 22.0, zdroj: "https://nkt.widen.net/content/igw5rkjb1a/pdf/22-AXEKCEDSCZENMV_MV_DS_CS-EN.pdf (22-AXEKCE; x z L trojúhelník, iz v zemi trojúhelník)", overeno: true),
+        (vyrobce: "Obecné (typické)", nazev: "22-AXEKVCEY 1×240", skupina: "VN 22 kV kabel", r: 0.125, x: 0.107, b: 94.0, iz: 417.0, un_kv: 22.0, zdroj: "https://nkt.widen.net/content/igw5rkjb1a/pdf/22-AXEKCEDSCZENMV_MV_DS_CS-EN.pdf (22-AXEKCE; x z L trojúhelník, iz v zemi trojúhelník)", overeno: true),
+
+        // ---------------- VN venkovní 22 kV (AlFe, ČSN EN 50182)
+        (vyrobce: "Obecné (typické)", nazev: "22 kV AlFe 42/7", skupina: "VN venkovní", r: 0.70, x: 0.390, b: 2.7, iz: 195.0, un_kv: 22.0),
+        (vyrobce: "Obecné (typické)", nazev: "22 kV AlFe 70/11", skupina: "VN venkovní", r: 0.41, x: 0.375, b: 2.8, iz: 290.0, un_kv: 22.0),
+        (vyrobce: "Obecné (typické)", nazev: "22 kV AlFe 110/22", skupina: "VN venkovní", r: 0.26, x: 0.355, b: 3.0, iz: 390.0, un_kv: 22.0),
+
+        // ---------------- VVN 110 kV
+        (vyrobce: "Obecné (typické)", nazev: "110 kV AlFe 240/39", skupina: "VVN 110 kV", r: 0.120, x: 0.400, b: 2.8, iz: 645.0, un_kv: 110.0),
+        (vyrobce: "Obecné (typické)", nazev: "110 kV AlFe 350/59", skupina: "VVN 110 kV", r: 0.082, x: 0.390, b: 2.9, iz: 780.0, un_kv: 110.0),
+
+        // ---------------- ZVN 400 kV, svazek 3 vodičů
+        (vyrobce: "Obecné (typické)", nazev: "400 kV 3×AlFe 490/65", skupina: "ZVN 400 kV", r: 0.020, x: 0.270, b: 4.1, iz: 2800.0, un_kv: 400.0),
+    ],
+)

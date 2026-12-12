@@ -1,0 +1,44 @@
+// Vestavěná knihovna ochranných prvků (jističe, pojistky, chrániče s jističem).
+// Řada = výrobce, řada, druh, kind (Mcb(B|C|D) nebo FuseGg) nebo `charakteristiky: [B, C, D]`,
+// seznam In [A], icn_ka [kA], nepovinně rcd_ma [mA] (zápis `rcd_ma: Some(30)`). Řada se rozvine na jednotlivé položky.
+// Všechny hodnoty jsou TYPICKÉ (overeno: false); před reálným použitím ověřit v katalogu výrobce.
+// Kompaktní jističe (MCCB) jsou zjednodušeně modelovány jako Mcb(C), tj. Ii ≈ 10×In.
+(
+    ochrany: (
+        rady: [
+            (vyrobce: "ABB", rada: "S200", druh: "Jistič", charakteristiky: [B, C, D], in_a: [6, 10, 13, 16, 20, 25, 32, 40, 50, 63], icn_ka: 6, zdroj: "nedohledáno v katalogu", overeno: false),
+            (vyrobce: "ABB", rada: "S200M", druh: "Jistič", charakteristiky: [B, C, D], in_a: [6, 10, 13, 16, 20, 25, 32, 40, 50, 63], icn_ka: 10, zdroj: "nedohledáno v katalogu", overeno: false),
+            (vyrobce: "Schneider Electric", rada: "Acti9 iC60N", druh: "Jistič", charakteristiky: [B, C, D], in_a: [6, 10, 13, 16, 20, 25, 32, 40, 50, 63], icn_ka: 6, zdroj: "nedohledáno v katalogu", overeno: false),
+            (vyrobce: "Schneider Electric", rada: "Acti9 iC60H", druh: "Jistič", charakteristiky: [B, C, D], in_a: [6, 10, 13, 16, 20, 25, 32, 40, 50, 63], icn_ka: 10, zdroj: "https://www.se.com/nz/en/faqs/FA298511 (iC60H 10 kA, B/C/D; regionální stránka, rozsah In nepotvrzen)", overeno: false),
+            (vyrobce: "Eaton", rada: "PL6", druh: "Jistič", charakteristiky: [B, C, D], in_a: [6, 10, 13, 16, 20, 25, 32, 40, 50, 63], icn_ka: 6, zdroj: "nedohledáno v katalogu", overeno: false),
+            (vyrobce: "Eaton", rada: "PL7", druh: "Jistič", charakteristiky: [B, C, D], in_a: [6, 10, 13, 16, 20, 25, 32, 40, 50, 63], icn_ka: 10, zdroj: "nedohledáno v katalogu", overeno: false),
+            (vyrobce: "OEZ", rada: "LTN", druh: "Jistič", charakteristiky: [B, C, D], in_a: [1, 2, 4, 6, 8, 10, 13, 16, 20, 25, 32, 40, 50, 63], icn_ka: 10, zdroj: "https://www.oez.cz/zbozi-prilohy/151349_LTN-MI01-2024-CZ.pdf (LTN 10 kA, B/C/D, In 0,3-80 A; D bez 80 A; ve modelu In od 1 do 63 A)", overeno: true),
+            (vyrobce: "OEZ", rada: "LTE", druh: "Jistič", charakteristiky: [B, C], in_a: [2, 4, 6, 10, 13, 16, 20, 25, 32, 40, 50, 63], icn_ka: 6, zdroj: "https://www.oez.cz/zbozi-prilohy/150926_LTE-MI01-2024-CZ.pdf (LTE 6 kA, B/C, In 2-63 A)", overeno: true),
+            (vyrobce: "Hager", rada: "MCN", druh: "Jistič", charakteristiky: [C], in_a: [6, 10, 13, 16, 20, 25, 32, 40, 50, 63], icn_ka: 6, zdroj: "https://hager.com/cz/katalog/produkt/mcn125-jistic-1-pol-25a-char-c-6-ka (MCN = char. C, Icn 6 kA; B je řada MBN; rozsah In 6-63 A nepotvrzen celý)", overeno: false),
+            (vyrobce: "Siemens", rada: "5SL6", druh: "Jistič", charakteristiky: [B, C], in_a: [6, 10, 13, 16, 20, 25, 32, 40, 50, 63], icn_ka: 6, zdroj: "https://assets.new.siemens.com/siemens/assets/api/uuid:fb03f6c7-c323-4c20-abd5-be2df866a5a1/5s-mcb-configuration-manual.pdf (5SL6: B, C; In 0,3-63 A; Icn 6 kA)", overeno: true),
+            (vyrobce: "Legrand", rada: "DX3 (6 kA)", druh: "Jistič", charakteristiky: [B, C, D], in_a: [6, 10, 13, 16, 20, 25, 32, 40, 50, 63], icn_ka: 6, zdroj: "https://assets.legrand.com/pim/NP-FT-GT/F01591EN-06.pdf (DX3 6000 A: B/C In 1-63 A, D In 0,5-63 A, Icn 6 kA)", overeno: true),
+            (vyrobce: "Legrand", rada: "DX3 (10 kA)", druh: "Jistič", charakteristiky: [B, C, D], in_a: [6, 10, 13, 16, 20, 25, 32, 40, 50, 63], icn_ka: 10, zdroj: "nedohledáno v katalogu (DX3 10 kA dle IEC 60898-1 neověřeno; 10 kA u DX3 6000 je Icu dle 60947-2)", overeno: false),
+            (vyrobce: "ABB", rada: "DS201", druh: "Jistič s chráničem", charakteristiky: [B, C], in_a: [6, 10, 13, 16, 20, 25, 32, 40], icn_ka: 6, rcd_ma: Some(30), zdroj: "nedohledáno v katalogu", overeno: false),
+            (vyrobce: "Eaton", rada: "PKNM", druh: "Jistič s chráničem", charakteristiky: [B, C], in_a: [6, 10, 13, 16, 20, 25, 32, 40], icn_ka: 6, rcd_ma: Some(30), zdroj: "nedohledáno v katalogu", overeno: false),
+            (vyrobce: "Siemens", rada: "5SU1", druh: "Jistič s chráničem", charakteristiky: [B, C], in_a: [6, 10, 13, 16, 20, 25, 32, 40], icn_ka: 6, rcd_ma: Some(30), zdroj: "nedohledáno v katalogu", overeno: false),
+            (vyrobce: "OEZ", rada: "PNA000", druh: "Pojistka gG", kind: FuseGg, in_a: [6, 10, 16, 20, 25, 32, 35, 40, 50, 63, 80, 100, 125, 160], icn_ka: 120, zdroj: "nedohledáno v katalogu", overeno: false),
+            (vyrobce: "OEZ", rada: "PNA00", druh: "Pojistka gG", kind: FuseGg, in_a: [6, 10, 16, 20, 25, 32, 35, 40, 50, 63, 80, 100, 125, 160], icn_ka: 120, zdroj: "nedohledáno v katalogu", overeno: false),
+            (vyrobce: "OEZ", rada: "PNA1", druh: "Pojistka gG", kind: FuseGg, in_a: [25, 32, 35, 40, 50, 63, 80, 100, 125, 160, 200, 250], icn_ka: 120, zdroj: "nedohledáno v katalogu", overeno: false),
+            (vyrobce: "OEZ", rada: "PNA2", druh: "Pojistka gG", kind: FuseGg, in_a: [63, 80, 100, 125, 160, 200, 250, 315, 400], icn_ka: 120, zdroj: "nedohledáno v katalogu", overeno: false),
+            (vyrobce: "Siba", rada: "NH00", druh: "Pojistka gG", kind: FuseGg, in_a: [6, 10, 16, 20, 25, 32, 35, 40, 50, 63, 80, 100, 125, 160], icn_ka: 120, zdroj: "nedohledáno v katalogu", overeno: false),
+            (vyrobce: "Siba", rada: "NH1", druh: "Pojistka gG", kind: FuseGg, in_a: [25, 32, 35, 40, 50, 63, 80, 100, 125, 160, 200, 250], icn_ka: 120, zdroj: "nedohledáno v katalogu", overeno: false),
+            (vyrobce: "Siba", rada: "NH2", druh: "Pojistka gG", kind: FuseGg, in_a: [63, 80, 100, 125, 160, 200, 250, 315, 400], icn_ka: 120, zdroj: "nedohledáno v katalogu", overeno: false),
+            (vyrobce: "Eaton Bussmann", rada: "NH00", druh: "Pojistka gG", kind: FuseGg, in_a: [6, 10, 16, 20, 25, 32, 35, 40, 50, 63, 80, 100, 125, 160], icn_ka: 120, zdroj: "nedohledáno v katalogu", overeno: false),
+            (vyrobce: "Eaton Bussmann", rada: "NH1", druh: "Pojistka gG", kind: FuseGg, in_a: [25, 32, 35, 40, 50, 63, 80, 100, 125, 160, 200, 250], icn_ka: 120, zdroj: "nedohledáno v katalogu", overeno: false),
+            (vyrobce: "Eaton Bussmann", rada: "NH2", druh: "Pojistka gG", kind: FuseGg, in_a: [63, 80, 100, 125, 160, 200, 250, 315, 400], icn_ka: 120, zdroj: "nedohledáno v katalogu", overeno: false),
+            (vyrobce: "Mersen", rada: "NH00", druh: "Pojistka gG", kind: FuseGg, in_a: [6, 10, 16, 20, 25, 32, 35, 40, 50, 63, 80, 100, 125, 160], icn_ka: 120, zdroj: "nedohledáno v katalogu", overeno: false),
+            (vyrobce: "Mersen", rada: "NH1", druh: "Pojistka gG", kind: FuseGg, in_a: [25, 32, 35, 40, 50, 63, 80, 100, 125, 160, 200, 250], icn_ka: 120, zdroj: "nedohledáno v katalogu", overeno: false),
+            (vyrobce: "Mersen", rada: "NH2", druh: "Pojistka gG", kind: FuseGg, in_a: [63, 80, 100, 125, 160, 200, 250, 315, 400], icn_ka: 120, zdroj: "nedohledáno v katalogu", overeno: false),
+            (vyrobce: "ABB", rada: "Tmax XT", druh: "Kompaktní jistič", kind: Mcb(C), in_a: [100, 125, 160, 200, 250, 320, 400, 500, 630], icn_ka: 36, zdroj: "nedohledáno v katalogu", overeno: false),
+            (vyrobce: "Schneider Electric", rada: "ComPact NSX", druh: "Kompaktní jistič", kind: Mcb(C), in_a: [100, 125, 160, 200, 250, 320, 400, 500, 630], icn_ka: 50, zdroj: "nedohledáno v katalogu", overeno: false),
+            (vyrobce: "Eaton", rada: "NZM", druh: "Kompaktní jistič", kind: Mcb(C), in_a: [100, 125, 160, 200, 250, 320, 400, 500, 630], icn_ka: 50, zdroj: "nedohledáno v katalogu", overeno: false),
+            (vyrobce: "OEZ", rada: "Modeion BH630", druh: "Kompaktní jistič", kind: Mcb(C), in_a: [100, 125, 160, 200, 250, 320, 400, 500, 630], icn_ka: 36, zdroj: "nedohledáno v katalogu", overeno: false),
+        ],
+        polozky: [],
+    ),
+)

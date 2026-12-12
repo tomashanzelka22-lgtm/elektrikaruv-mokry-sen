@@ -1,0 +1,9 @@
+[package]
+name = "ems-app"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ems-model.workspace = true
+ems-solver.workspace = true
+eframe = "0.31"
