@@ -457,6 +457,13 @@ pub struct Formular {
     pub volba_znacky: VolbaZnacky,
     pub tvar: TvarZnacky,
     pub text_znacky: String,
+    // správa součástek
+    /// Právě upravovaná položka (kategorie, původní název); `None` = nová.
+    pub uprava: Option<(Kategorie, String)>,
+    /// Je zobrazena záložka „Moje součástky“.
+    pub seznam: bool,
+    /// Položka čekající na potvrzení smazání.
+    pub mazani: Option<(Kategorie, String)>,
 }
 
 impl Default for Formular {
@@ -496,12 +503,19 @@ impl Default for Formular {
             volba_znacky: VolbaZnacky::Univerzalni,
             tvar: TvarZnacky::Obdelnik,
             text_znacky: String::new(),
+            uprava: None,
+            seznam: false,
+            mazani: None,
         }
     }
 }
 
-/// Druhy kompenzace nabízené ve formuláři (aktivní filtr má Q = 0, ten se nezadává).
-pub const DRUHY_KOMP_FORM: [&str; 3] = ["Kondenzátorová baterie", "Kondenzátor", "Kompenzační tlumivka (paralelní)"];
+/// Druh kompenzace bez jalového výkonu (Q = 0, nezadává se).
+pub const AKTIVNI_FILTR: &str = "Aktivní filtr";
+
+/// Druhy kompenzace nabízené ve formuláři.
+pub const DRUHY_KOMP_FORM: [&str; 4] =
+    ["Kondenzátorová baterie", "Kondenzátor", AKTIVNI_FILTR, "Kompenzační tlumivka (paralelní)"];
 
 /// Číslo z textu (čárka i tečka).
 pub fn parse_cislo(s: &str) -> Option<f64> {
@@ -542,7 +556,7 @@ impl Formular {
         let nazev = self.nazev.trim().to_string();
         if nazev.is_empty() {
             e.push("Název nesmí být prázdný.".into());
-        } else if nazev_obsazen(&nazev) {
+        } else if nazev_obsazen(&nazev) && self.uprava.as_ref().map(|(_, n)| n.as_str()) != Some(nazev.as_str()) {
             e.push(format!("Název „{nazev}“ už v knihovně existuje."));
         }
         // kladné číslo (> 0)
@@ -656,13 +670,13 @@ impl Formular {
                 })
             }
             Kategorie::Kompenzace => {
-                let q = kl(&self.q_kvar, "Q", &mut e);
+                let q = if self.druh_komp == AKTIVNI_FILTR { 0.0 } else { kl(&self.q_kvar, "Q", &mut e) };
                 let un = kl(&self.un, "Un", &mut e);
                 // kapacitní dodávka = záporné Q v modelu; paralelní tlumivka odebírá (kladné)
                 let znak = if self.druh_komp == "Kompenzační tlumivka (paralelní)" { 1.0 } else { -1.0 };
                 Polozka::Kompenzace(KompenzaceZ {
                     vyrobce, rada: String::new(), druh: self.druh_komp.clone(), nazev: nazev.clone(),
-                    q_mvar: znak * q / 1000.0, un_kv: un, zdroj, overeno: false,
+                    q_mvar: if q == 0.0 { 0.0 } else { znak * q / 1000.0 }, un_kv: un, zdroj, overeno: false,
                 })
             }
             Kategorie::Vlastni => {
@@ -699,6 +713,215 @@ impl Formular {
         };
         if e.is_empty() { Ok(res) } else { Err(e) }
     }
+}
+
+// ---------------------------------------------------------------- správa uložených položek
+
+/// Řádek seznamu „Moje součástky“.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Radek {
+    pub kategorie: Kategorie,
+    pub nazev: String,
+    pub vyrobce: String,
+    /// Název vlastní kategorie (jen u `Kategorie::Vlastni`).
+    pub podkategorie: String,
+}
+
+impl Polozka {
+    pub fn kategorie(&self) -> Kategorie {
+        match self {
+            Polozka::Kabel(_) => Kategorie::Kabel,
+            Polozka::Trafo(_) => Kategorie::Trafo,
+            Polozka::Tlumivka(_) => Kategorie::Tlumivka,
+            Polozka::Spinac(_) => Kategorie::Spinac,
+            Polozka::Ochrana(_) => Kategorie::Ochrana,
+            Polozka::Zdroj(_) => Kategorie::Zdroj,
+            Polozka::Kompenzace(_) => Kategorie::Kompenzace,
+            Polozka::Vlastni(_) => Kategorie::Vlastni,
+        }
+    }
+}
+
+fn zapis(dir: &Path, s: &Soubor) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let t = ron::ser::to_string_pretty(s, ron::ser::PrettyConfig::default()).map_err(|e| e.to_string())?;
+    std::fs::write(cesta(dir), t).map_err(|e| format!("{}: {e}", cesta(dir).display()))
+}
+
+/// Odebere položku; vrátí její původní index.
+fn odeber(s: &mut Soubor, k: Kategorie, nazev: &str) -> Option<usize> {
+    fn rm<T>(v: &mut Vec<T>, f: impl Fn(&T) -> bool) -> Option<usize> {
+        let i = v.iter().position(f)?;
+        v.remove(i);
+        Some(i)
+    }
+    match k {
+        Kategorie::Kabel => rm(&mut s.kabely, |x| x.nazev == nazev),
+        Kategorie::Trafo => rm(&mut s.trafa, |x| x.nazev == nazev),
+        Kategorie::Tlumivka => rm(&mut s.tlumivky, |x| x.nazev == nazev),
+        Kategorie::Spinac => rm(&mut s.spinace, |x| x.nazev == nazev),
+        Kategorie::Ochrana => rm(&mut s.ochrany.polozky, |x| x.nazev == nazev),
+        Kategorie::Zdroj => rm(&mut s.zdroje, |x| x.nazev == nazev),
+        Kategorie::Kompenzace => rm(&mut s.kompenzace, |x| x.nazev == nazev),
+        Kategorie::Vlastni => rm(&mut s.vlastni, |x| x.name == nazev),
+    }
+}
+
+fn vloz(s: &mut Soubor, p: Polozka, idx: Option<usize>) {
+    fn ins<T>(v: &mut Vec<T>, x: T, idx: Option<usize>) {
+        match idx {
+            Some(i) if i <= v.len() => v.insert(i, x),
+            _ => v.push(x),
+        }
+    }
+    match p {
+        Polozka::Kabel(x) => ins(&mut s.kabely, x, idx),
+        Polozka::Trafo(x) => ins(&mut s.trafa, x, idx),
+        Polozka::Tlumivka(x) => ins(&mut s.tlumivky, x, idx),
+        Polozka::Spinac(x) => ins(&mut s.spinace, x, idx),
+        Polozka::Ochrana(x) => ins(&mut s.ochrany.polozky, x, idx),
+        Polozka::Zdroj(x) => ins(&mut s.zdroje, x, idx),
+        Polozka::Kompenzace(x) => ins(&mut s.kompenzace, x, idx),
+        Polozka::Vlastni(x) => ins(&mut s.vlastni, x, idx),
+    }
+}
+
+/// Všechny položky souboru (všech kategorií).
+pub fn vypis(dir: &Path) -> Result<Vec<Radek>, String> {
+    let s = nacti(dir)?;
+    let mut v = Vec::new();
+    let mut p = |kategorie, nazev: &str, vyrobce: &str, podkategorie: &str| {
+        v.push(Radek { kategorie, nazev: nazev.into(), vyrobce: vyrobce.into(), podkategorie: podkategorie.into() })
+    };
+    for x in &s.kabely { p(Kategorie::Kabel, &x.nazev, &x.vyrobce, ""); }
+    for x in &s.trafa { p(Kategorie::Trafo, &x.nazev, &x.vyrobce, ""); }
+    for x in &s.tlumivky { p(Kategorie::Tlumivka, &x.nazev, &x.vyrobce, ""); }
+    for x in &s.spinace { p(Kategorie::Spinac, &x.nazev, &x.vyrobce, ""); }
+    for x in &s.ochrany.polozky { p(Kategorie::Ochrana, &x.nazev, &x.vyrobce, ""); }
+    for x in &s.zdroje { p(Kategorie::Zdroj, &x.nazev, &x.vyrobce, ""); }
+    for x in &s.kompenzace { p(Kategorie::Kompenzace, &x.nazev, &x.vyrobce, ""); }
+    for x in &s.vlastni { p(Kategorie::Vlastni, &x.name, "", &x.kategorie); }
+    Ok(v)
+}
+
+/// Nahradí položku `(kategorie, puvodni)` novou (na stejné pozici, pokud zůstává kategorie).
+pub fn prepis(dir: &Path, kategorie: Kategorie, puvodni: &str, nova: Polozka) -> Result<(), String> {
+    let mut s = nacti(dir)?;
+    let idx = odeber(&mut s, kategorie, puvodni).ok_or_else(|| format!("Položka „{puvodni}“ v souboru není."))?;
+    let stejna = nova.kategorie() == kategorie;
+    vloz(&mut s, nova, if stejna { Some(idx) } else { None });
+    zapis(dir, &s)
+}
+
+/// Smaže položku ze souboru.
+pub fn smaz(dir: &Path, kategorie: Kategorie, nazev: &str) -> Result<(), String> {
+    let mut s = nacti(dir)?;
+    odeber(&mut s, kategorie, nazev).ok_or_else(|| format!("Položka „{nazev}“ v souboru není."))?;
+    zapis(dir, &s)
+}
+
+/// Číslo do textu bez šumu z převodu jednotek.
+fn txt(v: f64) -> String {
+    format!("{}", (v * 1e9).round() / 1e9)
+}
+
+/// Načte položku do formuláře k úpravě.
+pub fn do_formulare(dir: &Path, kategorie: Kategorie, nazev: &str) -> Result<Formular, String> {
+    let s = nacti(dir)?;
+    let mut f = Formular { kategorie, nazev: nazev.into(), uprava: Some((kategorie, nazev.into())), ..Default::default() };
+    let nenalezeno = || format!("Položka „{nazev}“ v souboru není.");
+    match kategorie {
+        Kategorie::Kabel => {
+            let x = s.kabely.iter().find(|x| x.nazev == nazev).ok_or_else(nenalezeno)?;
+            f.vyrobce = x.vyrobce.clone();
+            f.skupina = x.skupina.clone();
+            (f.r, f.x, f.b, f.iz, f.un) = (txt(x.r), txt(x.x), txt(x.b), txt(x.iz), txt(x.un_kv));
+            (f.n, f.pe) = (x.n, x.pe);
+        }
+        Kategorie::Trafo => {
+            let x = s.trafa.iter().find(|x| x.nazev == nazev).ok_or_else(nenalezeno)?;
+            f.vyrobce = x.vyrobce.clone();
+            let p = &x.params;
+            (f.s_mva, f.u_vn, f.u_nn, f.uk, f.pk) =
+                (txt(p.s_mva), txt(p.u_hv_kv), txt(p.u_lv_kv), txt(p.uk_pct), txt(p.pk_kw));
+            f.skupina_spojeni = p.vector_group;
+        }
+        Kategorie::Tlumivka => {
+            let x = s.tlumivky.iter().find(|x| x.nazev == nazev).ok_or_else(nenalezeno)?;
+            f.vyrobce = x.vyrobce.clone();
+            (f.r, f.x, f.in_a, f.un) = (txt(x.params.r_ohm), txt(x.params.x_ohm), txt(x.params.in_a), txt(x.params.un_kv));
+        }
+        Kategorie::Spinac => {
+            let x = s.spinace.iter().find(|x| x.nazev == nazev).ok_or_else(nenalezeno)?;
+            f.vyrobce = x.vyrobce.clone();
+            let p = &x.params;
+            f.druh_spinace = p.kind;
+            (f.un, f.in_a, f.icw, f.icn) = (txt(p.un_kv), txt(p.in_a), txt(p.icw_ka), txt(p.icn_ka));
+        }
+        Kategorie::Ochrana => {
+            let x = s.ochrany.polozky.iter().find(|x| x.nazev == nazev).ok_or_else(nenalezeno)?;
+            f.vyrobce = x.vyrobce.clone();
+            f.druh_ochrany = DruhOchrany::ALL.iter().copied().find(|d| d.kind() == x.kind).unwrap_or(DruhOchrany::McbC);
+            (f.in_a, f.icn) = (txt(x.in_a), txt(x.icn_ka));
+            f.rcd_ma = x.rcd_ma.map(txt).unwrap_or_default();
+        }
+        Kategorie::Zdroj => {
+            let x = s.zdroje.iter().find(|x| x.nazev == nazev).ok_or_else(nenalezeno)?;
+            f.vyrobce = x.vyrobce.clone();
+            f.druh_zdroje = x.druh.clone();
+            (f.p_kw, f.s_kva, f.un) = (txt(x.p_mw * 1000.0), txt(x.s_mva * 1000.0), txt(x.un_kv));
+            f.faze = x.faze;
+        }
+        Kategorie::Kompenzace => {
+            let x = s.kompenzace.iter().find(|x| x.nazev == nazev).ok_or_else(nenalezeno)?;
+            f.vyrobce = x.vyrobce.clone();
+            f.druh_komp = x.druh.clone();
+            f.q_kvar = txt(x.q_mvar.abs() * 1000.0);
+            f.un = txt(x.un_kv);
+        }
+        Kategorie::Vlastni => {
+            let x = s.vlastni.iter().find(|x| x.name == nazev).ok_or_else(nenalezeno)?;
+            f.kat_nazev = x.kategorie.clone();
+            f.chovani = x.chovani;
+            let h = &x.hodnoty;
+            (f.r, f.x, f.in_a, f.un, f.p_kw, f.q_kvar) =
+                (txt(h.r_ohm), txt(h.x_ohm), txt(h.in_a), txt(h.un_kv), txt(h.p_kw), txt(h.q_kvar));
+            match &x.znacka {
+                Some(z) if *z != univerzalni_znacka(&x.kategorie) => {
+                    f.volba_znacky = VolbaZnacky::Vlastni;
+                    f.tvar = z.tvar;
+                    f.text_znacky = z.text.clone();
+                }
+                _ => f.volba_znacky = VolbaZnacky::Univerzalni,
+            }
+        }
+    }
+    Ok(f)
+}
+
+/// Uloží formulář: u úpravy přepíše původní položku, jinak přidá novou; přenačte knihovny.
+pub fn uloz_formular(f: &Formular) -> Result<(), String> {
+    let p = f.sestav().map_err(|e| e.join(" "))?;
+    let dir = crate::library::user_dir().ok_or("Nelze zjistit domovskou složku (HOME)")?;
+    match &f.uprava {
+        Some((k, n)) => prepis(&dir, *k, n, p)?,
+        None => pridej(&dir, p)?,
+    }
+    reload_all();
+    Ok(())
+}
+
+/// Smaže položku z uživatelské složky a přenačte knihovny.
+pub fn smaz_a_prenacti(kategorie: Kategorie, nazev: &str) -> Result<(), String> {
+    let dir = crate::library::user_dir().ok_or("Nelze zjistit domovskou složku (HOME)")?;
+    smaz(&dir, kategorie, nazev)?;
+    reload_all();
+    Ok(())
+}
+
+/// Položky uživatelské složky (prázdné při chybě).
+pub fn vypis_uzivatele() -> Vec<Radek> {
+    crate::library::user_dir().and_then(|d| vypis(&d).ok()).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -828,6 +1051,54 @@ mod tests {
         z.s_kva = "5".into();
         assert!(z.chyby().iter().any(|c| c.contains("S nesmí")));
         assert_eq!(parse_cislo("1,5"), Some(1.5));
+    }
+
+    #[test]
+    fn sprava_vypis_prepis_smaz() {
+        let dir = tmp("sprava");
+        for k in Kategorie::ALL {
+            pridej(&dir, f(k).sestav().unwrap()).unwrap();
+        }
+        let v = vypis(&dir).unwrap();
+        assert_eq!(v.len(), 8);
+        // úprava: načtení do formuláře, změna hodnoty i názvu
+        let mut fm = do_formulare(&dir, Kategorie::Kabel, "Test Kabel XYZ").unwrap();
+        assert_eq!(fm.r, "0.5");
+        fm.nazev = "Přejmenovaný kabel QQ".into();
+        fm.r = "0,7".into();
+        let p = fm.sestav().unwrap_or_else(|e| panic!("{e:?}"));
+        prepis(&dir, Kategorie::Kabel, "Test Kabel XYZ", p).unwrap();
+        let s = nacti(&dir).unwrap();
+        assert_eq!(s.kabely.len(), 1);
+        assert_eq!(s.kabely[0].nazev, "Přejmenovaný kabel QQ");
+        assert!((s.kabely[0].r - 0.7).abs() < 1e-12);
+        // zpětné načtení všech kategorií a opětovné sestavení
+        for r in vypis(&dir).unwrap() {
+            let fm = do_formulare(&dir, r.kategorie, &r.nazev).unwrap();
+            assert!(matches!(fm.sestav(), Ok(_)), "{:?}: {:?}", r.kategorie, fm.chyby());
+        }
+        // smazání
+        smaz(&dir, Kategorie::Trafo, "Test Trafo XYZ").unwrap();
+        smaz(&dir, Kategorie::Vlastni, "Test Vlastni XYZ").unwrap();
+        assert_eq!(vypis(&dir).unwrap().len(), 6);
+        assert!(smaz(&dir, Kategorie::Trafo, "Test Trafo XYZ").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn aktivni_filtr_ma_q_nula() {
+        let mut fm = f(Kategorie::Kompenzace);
+        fm.nazev = "AF xx".into();
+        fm.druh_komp = AKTIVNI_FILTR.into();
+        fm.q_kvar = String::new();
+        let Polozka::Kompenzace(k) = fm.sestav().unwrap_or_else(|e| panic!("{e:?}")) else { panic!() };
+        assert_eq!(k.q_mvar, 0.0);
+        let dir = tmp("af");
+        pridej(&dir, Polozka::Kompenzace(k)).unwrap();
+        let (_, nk, w) = crate::zdroje_lib::test_parse(&std::fs::read_to_string(cesta(&dir)).unwrap());
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(nk, 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
