@@ -60,7 +60,7 @@ mod tests {
 
     #[test]
     fn bilance_a_baterie() {
-        let net = Network { name: "t".into(), base_mva: 1.0, f_hz: 50.0, buses: vec![], branches: vec![], loads: vec![], gens: vec![], motory: vec![] };
+        let net = Network { name: "t".into(), base_mva: 1.0, f_hz: 50.0, buses: vec![], branches: vec![], loads: vec![], gens: vec![], motory: vec![], podklad: None };
         assert_eq!(bilance_uzlu(&net, Some(0)), (0.0, 0.0));
         if let Some(b) = navrhni_baterii(1.0, 0.4) {
             assert!(b.q_mvar < 0.0 && (b.un_kv - 0.4).abs() <= 0.04);

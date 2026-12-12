@@ -584,6 +584,7 @@ mod tests {
             loads: vec![],
             gens: vec![],
             motory: vec![],
+            podklad: None,
         };
         let r = solve_phase_load_flow(&net, PhaseOptions::default()).unwrap();
         let z = C64::new(lp.r_ohm_km, lp.x_ohm_km);
@@ -636,6 +637,7 @@ mod tests {
             loads: vec![load],
             gens: vec![],
             motory: vec![],
+            podklad: None,
         }
     }
 

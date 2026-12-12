@@ -237,6 +237,7 @@ mod tests {
             loads: vec![],
             gens: vec![],
             motory: vec![],
+            podklad: None,
         };
         let r = solve_load_flow(&net, LfOptions::default()).unwrap();
         let z = C64::new(lp.r_ohm_km, lp.x_ohm_km);
@@ -275,6 +276,7 @@ mod tests {
             loads: vec![Load { name: "Z1".into(), bus: 2, p_mw: 0.08, q_mvar: 0.03, ..Default::default() }],
             gens: vec![],
             motory: vec![],
+            podklad: None,
         };
         let r = solve_load_flow(&net, LfOptions::default()).unwrap();
         assert!((r.slack_p_mw - (0.08 + r.total_loss_mw)).abs() < 1e-9);
