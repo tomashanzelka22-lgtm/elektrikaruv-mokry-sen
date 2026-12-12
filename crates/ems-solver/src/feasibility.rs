@@ -217,7 +217,7 @@ mod tests {
             f_hz: 50.0,
             buses,
             branches,
-            loads: vec![Load { name: "L".into(), bus: 2, p_mw: 1.0, q_mvar: 0.3, conn: Default::default(), znacka: None }],
+            loads: vec![Load { name: "L".into(), bus: 2, p_mw: 1.0, q_mvar: 0.3, conn: Default::default(), znacka: None, profil: Default::default() }],
             gens: vec![],
         }
     }

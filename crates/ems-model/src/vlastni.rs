@@ -256,10 +256,11 @@ impl VlastniType {
             q_mvar: self.hodnoty.q_kvar / 1000.0,
             conn: LoadConn::Wye,
             znacka: self.znacka.clone(),
+            profil: Default::default(),
         }
     }
     pub fn to_gen(&self, name: String, bus: BusId) -> Gen {
-        Gen { name, bus, p_mw: self.hodnoty.p_kw / 1000.0, znacka: self.znacka.clone() }
+        Gen { name, bus, p_mw: self.hodnoty.p_kw / 1000.0, znacka: self.znacka.clone(), profil: Default::default() }
     }
 }
 

@@ -533,7 +533,7 @@ mod tests {
             bus: 3,
             p_mw: 0.01,
             q_mvar: 0.0,
-            conn: LoadConn::Wye, znacka: None,
+            conn: LoadConn::Wye, znacka: None, profil: Default::default(),
         });
         let log = n
             .apply_earthing(1, EarthingSystem::IT, EarthingParams::default())

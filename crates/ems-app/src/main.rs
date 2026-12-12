@@ -9,6 +9,7 @@ mod library_picker;
 mod logic;
 mod multiline;
 mod selektivita_okno;
+mod simulace_okno;
 mod symbols;
 mod tools;
 mod view;
@@ -106,6 +107,7 @@ struct App {
     vlastni_chyba: Option<String>,
     /// Větev, jejíž okno selektivity je otevřené.
     selektivita_okno: Option<usize>,
+    simulace: simulace_okno::Stav,
     new_un_kv: f64,
     new_len_m: f64,
     history: History<Network>,
@@ -167,6 +169,7 @@ impl App {
             vlastni_z: None,
             vlastni_okno: None,
             selektivita_okno: None,
+            simulace: Default::default(),
             vlastni_chyba: None,
             new_un_kv: 0.4,
             new_len_m: 50.0,
@@ -682,7 +685,7 @@ impl App {
             let gen = match (self.vlastni_z.filter(|v| v.chovani == Chovani::Zdroj), self.zdroj) {
                 (Some(v), _) => v.to_gen(format!("{name} {}", v.name), bus),
                 (None, Some(z)) => z.to_gen(format!("{name} {}", z.name), bus),
-                (None, None) => Gen { name, bus, p_mw: logic::default_gen_mw(self.net.buses[bus].v_nom_kv), znacka: None },
+                (None, None) => Gen { name, bus, p_mw: logic::default_gen_mw(self.net.buses[bus].v_nom_kv), znacka: None, profil: Default::default() },
             };
             let p_mw = gen.p_mw;
             if snapshot {
@@ -879,7 +882,7 @@ impl App {
             }
             (None, None) => {
                 let name = format!("Z{n}");
-                (Load { name: name.clone(), bus, p_mw: 0.003, q_mvar: 0.0, conn: LoadConn::Phase(Ph::A), znacka: None }, name)
+                (Load { name: name.clone(), bus, p_mw: 0.003, q_mvar: 0.0, conn: LoadConn::Phase(Ph::A), znacka: None, profil: Default::default() }, name)
             }
         }
     }
@@ -1021,6 +1024,7 @@ impl eframe::App for App {
         }
         self.lf_warnings_window(ctx);
         selektivita_okno::okno(ctx, &mut self.selektivita_okno, &self.net, self.sc.as_ref());
+        simulace_okno::okno(ctx, &mut self.simulace, &self.net);
         match vlastni_okno::okno(ctx, &mut self.vlastni_okno, &mut self.vlastni_chyba) {
             vlastni_okno::Vysledek::Nic => {}
             vlastni_okno::Vysledek::Zavrit => {
@@ -1097,6 +1101,9 @@ impl eframe::App for App {
                 }
                 if ui.button("Zkraty (60909)").clicked() {
                     self.solve_sc();
+                }
+                if ui.button("Simulace dne").clicked() {
+                    self.simulace.spust(&self.net);
                 }
                 ui.separator();
                 if self.lf.is_some() && ui.selectable_label(self.view == View::LoadFlow, "zobrazit LF").clicked() {
@@ -1360,6 +1367,14 @@ impl App {
                 }
             });
             ui.horizontal(|ui| {
+                ui.label("Profil");
+                egui::ComboBox::from_id_salt(("profil_z", li)).selected_text(load.profil.nazev()).show_ui(ui, |ui| {
+                    for pr in ems_model::Profil::VSE {
+                        changed |= ui.selectable_value(&mut load.profil, pr, pr.nazev()).changed();
+                    }
+                });
+            });
+            ui.horizontal(|ui| {
                 egui::ComboBox::from_id_salt(("conn", li)).selected_text(conn_label(load.conn)).show_ui(ui, |ui| {
                     for c in CONNS {
                         changed |= ui.selectable_value(&mut load.conn, c, conn_label(c)).changed();
@@ -1388,8 +1403,20 @@ impl App {
             self.net.loads.remove(li);
             changed = true;
         }
+        for (gi, g) in self.net.gens.iter_mut().enumerate().filter(|(_, g)| g.bus == i) {
+            ui.separator();
+            ui.label(format!("Zdroj {}", g.name));
+            ui.horizontal(|ui| {
+                ui.label("Profil");
+                egui::ComboBox::from_id_salt(("profil_g", gi)).selected_text(g.profil.nazev()).show_ui(ui, |ui| {
+                    for pr in ems_model::Profil::VSE {
+                        changed |= ui.selectable_value(&mut g.profil, pr, pr.nazev()).changed();
+                    }
+                });
+            });
+        }
         if ui.button("+ Přidat zátěž").clicked() {
-            self.net.loads.push(Load { name: format!("Z{}", n_loads + 1), bus: i, p_mw: 0.003, q_mvar: 0.0, conn: LoadConn::Phase(Ph::A), znacka: None });
+            self.net.loads.push(Load { name: format!("Z{}", n_loads + 1), bus: i, p_mw: 0.003, q_mvar: 0.0, conn: LoadConn::Phase(Ph::A), znacka: None, profil: Default::default() });
             changed = true;
         }
         ui.separator();
