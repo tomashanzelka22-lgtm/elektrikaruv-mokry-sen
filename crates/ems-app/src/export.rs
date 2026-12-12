@@ -134,6 +134,9 @@ pub fn kusovnik(net: &Network) -> Vec<Radek> {
     for l in &net.loads {
         v.push(radek("Zátěž", &l.name, "", "", format!("{} kW; {} kvar", l.p_mw * 1e3, l.q_mvar * 1e3), 1.0, "ks"));
     }
+    for m in &net.motory {
+        v.push(radek("Motor", &m.name, "", "", format!("{} kW; Ia/In {}", m.p_kw, m.ia_in), 1.0, "ks"));
+    }
     for g in &net.gens {
         v.push(radek("Zdroj", &g.name, "", "", format!("{} kW", g.p_mw * 1e3), 1.0, "ks"));
     }
@@ -437,6 +440,7 @@ mod tests {
             branches: vec![vedeni("L1", 0.1, 0, 1), vedeni("L2", 0.25, 1, 2)],
             loads: vec![],
             gens: vec![],
+            motory: vec![],
         }
     }
 

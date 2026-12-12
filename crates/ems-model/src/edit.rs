@@ -62,6 +62,7 @@ impl Network {
             branches: vec![],
             loads: vec![],
             gens: vec![],
+            motory: vec![],
         }
     }
 
@@ -91,6 +92,7 @@ impl Network {
         self.branches.retain(|b| b.from != id && b.to != id);
         self.loads.retain(|l| l.bus != id);
         self.gens.retain(|g| g.bus != id);
+        self.motory.retain(|m| m.bus != id);
         let shift = |i: &mut BusId| {
             if *i > id {
                 *i -= 1;
@@ -105,6 +107,9 @@ impl Network {
         }
         for g in &mut self.gens {
             shift(&mut g.bus);
+        }
+        for m in &mut self.motory {
+            shift(&mut m.bus);
         }
         Ok(())
     }

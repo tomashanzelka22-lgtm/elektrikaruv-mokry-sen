@@ -591,6 +591,16 @@ pub fn generator(p: &Painter, at: Pos2, s: &Sty) {
     );
 }
 
+/// Asynchronní motor pod bodem `at`: kruh s písmenem M.
+pub fn motor(p: &Painter, at: Pos2, s: &Sty) {
+    let sc = s.scale;
+    let r = 10.0 * sc;
+    let c = pos2(at.x, at.y + 6.0 * sc + r);
+    seg(p, at, pos2(at.x, c.y - r), s);
+    p.circle(c, r, s.bg, st(s));
+    txt(p, c, Align2::CENTER_CENTER, "M", 10.0, s);
+}
+
 // ───────────────────────── vlastní značky ─────────────────────────
 
 /// Obrys vlastní značky se středem `c` a poloviční velikostí `half` (None = kruh/elipsa, kreslí se zvlášť).

@@ -4,6 +4,7 @@ use eframe::egui;
 use ems_model::library::{self, CableType, TrafoType};
 use ems_model::prvky_lib::{self, ReactorType, SwitchType};
 use ems_model::ochrany_lib::{self, ProtType};
+use ems_model::motory_lib::{self, MotorType};
 use ems_model::zdroje_lib::{self, KompenzaceType, ZdrojType};
 use ems_model::vlastni::{self, VlastniType};
 
@@ -16,6 +17,7 @@ pub enum Pick {
     Ochrana(&'static ProtType),
     Zdroj(&'static ZdrojType),
     Kompenzace(&'static KompenzaceType),
+    Motor(&'static MotorType),
     /// Položka vlastní kategorie.
     Vlastni(&'static VlastniType),
 }
@@ -95,6 +97,7 @@ fn same(a: Option<Pick>, b: Pick) -> bool {
         (Some(Pick::Ochrana(x)), Pick::Ochrana(y)) => x.name == y.name,
         (Some(Pick::Zdroj(x)), Pick::Zdroj(y)) => x.name == y.name,
         (Some(Pick::Kompenzace(x)), Pick::Kompenzace(y)) => x.name == y.name,
+        (Some(Pick::Motor(x)), Pick::Motor(y)) => x.name == y.name,
         (Some(Pick::Vlastni(x)), Pick::Vlastni(y)) => x.name == y.name,
         _ => false,
     }
@@ -111,7 +114,8 @@ fn makers() -> Vec<&'static str> {
         .chain(prvky_lib::spinace().iter().map(|t| t.vyrobce))
         .chain(ochrany_lib::ochrany().iter().map(|t| t.vyrobce))
         .chain(zdroje_lib::zdroje().iter().map(|t| t.vyrobce))
-        .chain(zdroje_lib::kompenzace().iter().map(|t| t.vyrobce));
+        .chain(zdroje_lib::kompenzace().iter().map(|t| t.vyrobce))
+        .chain(motory_lib::motory().iter().map(|t| t.vyrobce));
     for m in all {
         if !v.contains(&m) {
             v.push(m);
@@ -298,6 +302,14 @@ pub fn picker(ui: &mut egui::Ui, state: &mut PickerState, current: Option<Pick>)
                 .map(|t| Row { group: t.druh, series: series_title(t.vyrobce, t.rada), name: t.name, pick: Pick::Kompenzace(t) })
                 .collect();
             grouped_section(ui, "Kompenzace a filtry", "library_picker_comp", komp, current, force_open, &mut result);
+            let motory: Vec<Row> = motory_lib::motory()
+                .iter()
+                .filter(|t| want_band.is_none_or(|b| band(t.un_kv) == b))
+                .filter(|t| maker.is_none_or(|m| t.vyrobce == m))
+                .filter(|t| matches_search(&needle, &[t.name, t.vyrobce, t.rada]))
+                .map(|t| Row { group: "Asynchronní motor", series: series_title(t.vyrobce, t.rada), name: t.name, pick: Pick::Motor(t) })
+                .collect();
+            grouped_section(ui, "Motory", "library_picker_motory", motory, current, force_open, &mut result);
             let vlastni_rows: Vec<Row> = vlastni::vlastni()
                 .iter()
                 .filter(|t| t.chovani != vlastni::Chovani::Seriovy || want_band.is_none_or(|b| band(t.hodnoty.un_kv) == b))
@@ -312,6 +324,7 @@ pub fn picker(ui: &mut egui::Ui, state: &mut PickerState, current: Option<Pick>)
         .chain(prvky_lib::warnings())
         .chain(ochrany_lib::warnings())
         .chain(zdroje_lib::warnings())
+        .chain(motory_lib::warnings())
         .collect();
     if !warns.is_empty() {
         ui.colored_label(egui::Color32::from_rgb(220, 140, 40), format!("Knihovna: {} chyb při načítání", warns.len()))
@@ -394,6 +407,7 @@ fn hover(p: Pick) -> String {
         Pick::Ochrana(t) => (t.vyrobce, t.zdroj),
         Pick::Zdroj(t) => (t.vyrobce, t.zdroj),
         Pick::Kompenzace(t) => (t.vyrobce, t.zdroj),
+        Pick::Motor(t) => (t.vyrobce, t.zdroj),
         Pick::Vlastni(_) => (vlastni::VYROBCE_VYCHOZI, vlastni::ZDROJ_TEXT),
     };
     let mut s = format!("{}\nVýrobce: {vyrobce}", describe(p));
@@ -484,6 +498,15 @@ pub fn describe(p: Pick) -> String {
             num(t.s_mva * 1e3, 1),
             num(t.un_kv, 2),
             t.faze
+        ),
+        Pick::Motor(t) => format!(
+            "Motor · {} · P {} kW · cos φ {} · η {} % · Ia/In {} · {} kV",
+            t.name,
+            num(t.p_kw, 2),
+            num(t.cos_phi, 2),
+            num(t.ucinnost * 100.0, 1),
+            num(t.ia_in, 1),
+            num(t.un_kv, 2)
         ),
         Pick::Kompenzace(t) => format!("{} · {} · Q {} kvar · {} kV", t.druh, t.name, num(t.q_mvar * 1e3, 1), num(t.un_kv, 2)),
         Pick::Vlastni(t) => {

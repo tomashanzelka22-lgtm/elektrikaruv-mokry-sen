@@ -20,6 +20,7 @@ use eframe::egui::{self, Align2, Color32, FontId, PointerButton, Pos2, Rect, Sen
 use ems_model::library::{CableType, TrafoType};
 use ems_model::prvky_lib::{ReactorType, SwitchType};
 use ems_model::ochrany_lib::ProtType;
+use ems_model::motory_lib::MotorType;
 use ems_model::zdroje_lib::{KompenzaceType, ZdrojType};
 use ems_model::vlastni::{Chovani, Formular, VlastniType};
 use ems_model::{
@@ -98,6 +99,8 @@ struct App {
     zdroj: Option<&'static ZdrojType>,
     /// Kompenzace z knihovny pro nástroj Zátěž.
     kompenzace: Option<&'static KompenzaceType>,
+    /// Motor z knihovny (nástroj Zátěž: klik na přípojnici přidá motor).
+    motor: Option<&'static MotorType>,
     /// Vlastní sériový prvek (nástroj Tlumivka).
     vlastni_s: Option<&'static VlastniType>,
     /// Vlastní zátěž / zdroj (nástroj Zátěž / Zdroj).
@@ -165,6 +168,7 @@ impl App {
             ochrana: None,
             zdroj: None,
             kompenzace: None,
+            motor: None,
             vlastni_s: None,
             vlastni_z: None,
             vlastni_okno: None,
@@ -670,7 +674,18 @@ impl App {
 
     /// Zátěž nebo zdroj na přípojnici. `snapshot` = uložit krok zpět.
     fn add_on_bus(&mut self, tool: Tool, bus: usize, snapshot: bool) {
-        if tool == Tool::Load {
+        if tool == Tool::Load && self.motor.is_some() {
+            let t = self.motor.unwrap();
+            let name = format!("M{} {}", self.net.motory.len() + 1, t.name);
+            let m = t.to_motor(name.clone(), bus);
+            if snapshot {
+                self.history.push(self.net.clone());
+            }
+            self.net.motory.push(m);
+            self.invalidate();
+            self.selected = Some(Sel::Bus(bus));
+            self.status = format!("Přidán motor {name}");
+        } else if tool == Tool::Load {
             if snapshot {
                 self.act_add_load(bus);
             } else {
@@ -934,7 +949,7 @@ fn read_net(path: &str) -> Result<Network, String> {
 }
 
 fn empty_net() -> Network {
-    Network { name: "Nová síť".into(), base_mva: 100.0, f_hz: 50.0, buses: vec![], branches: vec![], loads: vec![], gens: vec![] }
+    Network { name: "Nová síť".into(), base_mva: 100.0, f_hz: 50.0, buses: vec![], branches: vec![], loads: vec![], gens: vec![], motory: vec![] }
 }
 
 /// Poloviční šířka přípojnice na obrazovce [px] a rozměry portů.
@@ -1241,6 +1256,11 @@ impl App {
                 self.vlastni_z = None;
             }
         }
+        if let Some(t) = self.motor {
+            if clear(ui, "motor", format!("Motor (nástroj Zátěž): {}", library_picker::describe(Pick::Motor(t)))) {
+                self.motor = None;
+            }
+        }
         if let Some(t) = self.kompenzace {
             if clear(ui, "kompenzace", format!("Kompenzace (nástroj Zátěž): {}", library_picker::describe(Pick::Kompenzace(t)))) {
                 self.kompenzace = None;
@@ -1255,6 +1275,7 @@ impl App {
             Tool::Gen if self.vlastni_z.is_some_and(|v| v.chovani == Chovani::Zdroj) => self.vlastni_z.map(Pick::Vlastni),
             Tool::Load if self.vlastni_z.is_some_and(|v| v.chovani == Chovani::Zatez) => self.vlastni_z.map(Pick::Vlastni),
             Tool::Gen => self.zdroj.map(Pick::Zdroj),
+            Tool::Load if self.motor.is_some() => self.motor.map(Pick::Motor),
             Tool::Load => self.kompenzace.map(Pick::Kompenzace),
             _ => self.cable.map(Pick::Cable),
         };
@@ -1277,6 +1298,7 @@ impl App {
                             }
                             Chovani::Zatez => {
                                 self.vlastni_z = Some(t);
+                                self.motor = None;
                                 self.tool = Tool::Load;
                                 self.status = format!("Vybráno: {} – klikni na přípojnici", library_picker::describe(p));
                             }
@@ -1298,8 +1320,16 @@ impl App {
                         self.tool = Tool::Gen;
                         self.status = format!("Vybráno: {} – klikni na přípojnici", library_picker::describe(p));
                     }
+                    Pick::Motor(t) => {
+                        self.motor = Some(t);
+                        self.kompenzace = None;
+                        self.vlastni_z = None;
+                        self.tool = Tool::Load;
+                        self.status = format!("Vybráno: {} – klikni na přípojnici", library_picker::describe(p));
+                    }
                     Pick::Kompenzace(t) => {
                         self.kompenzace = Some(t);
+                        self.motor = None;
                         self.vlastni_z = None;
                         self.tool = Tool::Load;
                         self.status = format!("Vybráno: {} – klikni na přípojnici", library_picker::describe(p));
@@ -1311,6 +1341,87 @@ impl App {
 }
 
 impl App {
+    /// Motory na přípojnici `i`: parametry a kontrola poklesu napětí při rozběhu.
+    fn motory_panel(&mut self, ui: &mut egui::Ui, i: usize) -> bool {
+        use ems_model::Rozbeh;
+        use ems_solver::rozbeh::{pokles_pri_rozbehu, rozbeh_ok, MEZ_POKLES_ROZBEH_PCT};
+        let mut changed = false;
+        let idx: Vec<usize> = (0..self.net.motory.len()).filter(|&k| self.net.motory[k].bus == i).collect();
+        if idx.is_empty() {
+            return false;
+        }
+        let pokles: Vec<f64> = idx.iter().map(|&k| pokles_pri_rozbehu(&self.net, &self.net.motory[k])).collect();
+        let mut remove = None;
+        ui.separator();
+        ui.heading("Motory");
+        for (n, &k) in idx.iter().enumerate() {
+            let m = &mut self.net.motory[k];
+            ui.separator();
+            ui.horizontal(|ui| {
+                changed |= ui.add(egui::TextEdit::singleline(&mut m.name).desired_width(170.0)).changed();
+                if ui.small_button("✕").clicked() {
+                    remove = Some(k);
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("P [kW]");
+                changed |= ui.add(egui::DragValue::new(&mut m.p_kw).speed(0.1).range(0.1..=5000.0).max_decimals(2)).changed();
+                ui.label("cos φ");
+                changed |= ui.add(egui::DragValue::new(&mut m.cos_phi).speed(0.01).range(0.3..=1.0).max_decimals(2)).changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("η");
+                changed |= ui.add(egui::DragValue::new(&mut m.ucinnost).speed(0.005).range(0.3..=1.0).max_decimals(3)).changed();
+                ui.label("Ia/In");
+                changed |= ui.add(egui::DragValue::new(&mut m.ia_in).speed(0.1).range(1.0..=12.0).max_decimals(1)).changed();
+                ui.label("cos φ rozběhu");
+                changed |= ui.add(egui::DragValue::new(&mut m.cos_rozbeh).speed(0.01).range(0.1..=1.0).max_decimals(2)).changed();
+            });
+            let jmeno = match m.rozbeh {
+                Rozbeh::Primy => "Přímý",
+                Rozbeh::HvezdaTrojuhelnik => "Hvězda–trojúhelník",
+                Rozbeh::SoftStart(_) => "Softstart",
+                Rozbeh::Menic => "Frekvenční měnič",
+            };
+            ui.horizontal(|ui| {
+                ui.label("Rozběh");
+                egui::ComboBox::from_id_salt(("rozbeh", k)).selected_text(jmeno).show_ui(ui, |ui| {
+                    for (txt, r) in [
+                        ("Přímý", Rozbeh::Primy),
+                        ("Hvězda–trojúhelník", Rozbeh::HvezdaTrojuhelnik),
+                        ("Softstart", Rozbeh::SoftStart(3.0)),
+                        ("Frekvenční měnič", Rozbeh::Menic),
+                    ] {
+                        let sel = std::mem::discriminant(&m.rozbeh) == std::mem::discriminant(&r);
+                        if ui.selectable_label(sel, txt).clicked() && !sel {
+                            m.rozbeh = r;
+                            changed = true;
+                        }
+                    }
+                });
+                if let Rozbeh::SoftStart(ref mut lim) = m.rozbeh {
+                    ui.label("limit ×In");
+                    changed |= ui.add(egui::DragValue::new(lim).speed(0.1).range(1.0..=8.0).max_decimals(1)).changed();
+                }
+            });
+            ui.label(format!("In {:.1} A · příkon {:.2} kW", m.in_a(), m.p_el_kw()));
+            let d = pokles[n];
+            let (col, txt) = if !d.is_finite() {
+                (ORANGE, "Pokles napětí při rozběhu nelze určit (bez napájení)".to_string())
+            } else if rozbeh_ok(d) {
+                (GREEN, format!("Pokles napětí při rozběhu {d:.1} % (OK)"))
+            } else {
+                (RED, format!("Pokles napětí při rozběhu {d:.1} % (příliš, mez {MEZ_POKLES_ROZBEH_PCT:.0} %)"))
+            };
+            ui.colored_label(col, txt);
+        }
+        if let Some(k) = remove {
+            self.net.motory.remove(k);
+            changed = true;
+        }
+        changed
+    }
+
     fn bus_panel(&mut self, ui: &mut egui::Ui, i: usize) {
         ui.heading("Uzel");
         let before = self.net.clone();
@@ -1419,6 +1530,7 @@ impl App {
             self.net.loads.push(Load { name: format!("Z{}", n_loads + 1), bus: i, p_mw: 0.003, q_mvar: 0.0, conn: LoadConn::Phase(Ph::A), znacka: None, profil: Default::default() });
             changed = true;
         }
+        changed |= self.motory_panel(ui, i);
         ui.separator();
         if let Some((typ, pocet)) = kompenzace_ui::kompenzace_ui(ui, &self.net, i) {
             for k in 0..pocet {
@@ -2324,6 +2436,7 @@ impl App {
                 PenSplit,
                 Gen(Option<ems_model::Znacka>),
                 Load(LoadConn, Option<ems_model::Znacka>),
+                Motor(Option<ems_model::Znacka>),
             }
             let mut items: Vec<Below> = Vec::new();
             if bus.earth_ohm.is_some() {
@@ -2334,6 +2447,7 @@ impl App {
             }
             items.extend(self.net.gens.iter().filter(|g| g.bus == i).map(|g| Below::Gen(g.znacka.clone())));
             items.extend(self.net.loads.iter().filter(|l| l.bus == i).map(|l| Below::Load(l.conn, l.znacka.clone())));
+            items.extend(self.net.motory.iter().filter(|m| m.bus == i).map(|m| Below::Motor(m.znacka.clone())));
             let bsty = symbols::Sty { stroke: Stroke::new(1.8_f32, text_col), bg, scale };
             for (it, dx) in items.iter().zip(logic::spread(items.len(), 90.0)) {
                 let at = rect.center_bottom() + Vec2::new(dx, 0.0);
@@ -2341,8 +2455,9 @@ impl App {
                     Below::Earth => symbols::earth(&painter, at, &bsty),
                     Below::ProtEarth => symbols::protective_earth(&painter, at, &bsty),
                     Below::PenSplit => symbols::pen_split(&painter, at, &bsty),
-                    Below::Gen(Some(z)) | Below::Load(_, Some(z)) => symbols::znacka_below(&painter, at, z, &bsty),
+                    Below::Gen(Some(z)) | Below::Load(_, Some(z)) | Below::Motor(Some(z)) => symbols::znacka_below(&painter, at, z, &bsty),
                     Below::Gen(None) => symbols::generator(&painter, at, &bsty),
+                    Below::Motor(None) => symbols::motor(&painter, at, &bsty),
                     Below::Load(c, None) => symbols::load(&painter, at, *c, &bsty),
                 }
             }
