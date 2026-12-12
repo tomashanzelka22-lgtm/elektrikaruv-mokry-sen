@@ -143,6 +143,7 @@ pub fn rail_offset(slot: usize, n: usize) -> f32 {
 enum Att {
     Br(usize),
     Ld(usize),
+    Gn(usize),
 }
 
 struct Lay {
@@ -166,12 +167,18 @@ impl Lay {
                 atts[l.bus].push(Att::Ld(i));
             }
         }
+        for (i, g) in net.gens.iter().enumerate() {
+            if g.bus < nb {
+                atts[g.bus].push(Att::Gn(i));
+            }
+        }
         Lay { conds, atts }
     }
 
     /// Vodiče, kterými prvek `att` vstupuje na přípojnici `bus`.
     fn att_conds(&self, net: &Network, att: Att, bus: usize) -> Vec<usize> {
         match att {
+            Att::Gn(_) => vec![0, 1, 2],
             Att::Ld(i) => load_terminals(net.loads[i].conn, self.conds[bus].contains(&3)),
             Att::Br(k) => match &net.branches[k].kind {
                 BranchKind::Line(p) => line_conductors(p),
@@ -500,6 +507,41 @@ fn draw_load(r: &R, i: usize) -> Rect {
     rect
 }
 
+/// Nakreslí zdroj `i` připojený na fáze přípojnice (značka jako v jednopólovém schématu).
+fn draw_gen(r: &R, i: usize) {
+    let net = r.ctx.net;
+    let g = &net.gens[i];
+    let bus = g.bus;
+    let att = Att::Gn(i);
+    let terms = r.lay.att_conds(net, att, bus);
+    let (centre, _) = r.lay.group(net, bus, att);
+    let top = net.buses[bus].pos[1] + r.lay.half_h(bus) + 24.0;
+    let mut xs = Vec::new();
+    for &c in &terms {
+        let t = r.lay.tap(net, bus, att, c);
+        r.wire(&[t, [t[0], top]], c, false);
+        r.dot(t, c);
+        xs.push(t[0]);
+    }
+    let st = Stroke::new(r.wire_w(), r.tc);
+    if let (Some(&a), Some(&b)) = (xs.first(), xs.last()) {
+        r.p.line_segment([r.s(a, top), r.s(b, top)], st);
+    }
+    let sty = symbols::Sty { stroke: st, bg: r.bg, scale: r.ctx.zoom.clamp(0.6, 1.5) };
+    let at = r.s(centre, top);
+    let bottom = match &g.znacka {
+        Some(z) => {
+            symbols::znacka_below(r.p, at, z, &sty);
+            at.y + (8.0 + 20.0) * sty.scale
+        }
+        None => {
+            symbols::generator(r.p, at, &sty);
+            at.y + (6.0 + 20.0) * sty.scale
+        }
+    };
+    r.p.text(Pos2::new(at.x, bottom + 1.0), Align2::CENTER_TOP, &g.name, r.font(), r.tc);
+}
+
 /// Nakreslí přípojnici `i` s popisky, uzemněním a vazbou N–PE.
 fn draw_bus(r: &R, i: usize) -> Rect {
     let net = r.ctx.net;
@@ -673,6 +715,11 @@ pub fn draw(ui: &mut egui::Ui, painter: &Painter, ctx: &MlCtx) -> Option<Hit> {
         if net.loads[i].bus < net.buses.len() {
             let rect = draw_load(&r, i);
             zones.push((Hit::Load(i), sr(&r, rect)));
+        }
+    }
+    for i in 0..net.gens.len() {
+        if net.gens[i].bus < net.buses.len() {
+            draw_gen(&r, i);
         }
     }
     for i in 0..net.buses.len() {

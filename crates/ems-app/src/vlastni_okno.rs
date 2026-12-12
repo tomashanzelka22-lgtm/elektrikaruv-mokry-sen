@@ -39,6 +39,72 @@ fn nahled(ui: &mut egui::Ui, f: &Formular) {
     symbols::znacka(&painter, rect.center(), egui::vec2(15.0, 10.0), &z, &sty);
 }
 
+/// Záložka „Moje součástky“: všechny položky z `vlastni.ron` s tlačítky Upravit a Smazat.
+fn seznam(ui: &mut egui::Ui, f: &mut Formular, chyba: &mut Option<String>) {
+    let radky = vlastni::vypis_uzivatele();
+    if let Some(e) = chyba.as_ref() {
+        ui.colored_label(Color32::from_rgb(220, 50, 50), e);
+    }
+    if radky.is_empty() {
+        ui.label("Zatím nemáte žádné vlastní součástky.");
+        return;
+    }
+    let mut upravit: Option<(Kategorie, String)> = None;
+    let mut smazat: Option<(Kategorie, String)> = None;
+    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+        for r in &radky {
+            ui.horizontal(|ui| {
+                let kat = if r.podkategorie.is_empty() { r.kategorie.label().to_string() } else { format!("{} – {}", r.kategorie.label(), r.podkategorie) };
+                ui.label(egui::RichText::new(&r.nazev).strong());
+                ui.weak(kat);
+                if !r.vyrobce.is_empty() {
+                    ui.weak(&r.vyrobce);
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let klic = (r.kategorie, r.nazev.clone());
+                    if f.mazani.as_ref() == Some(&klic) {
+                        ui.label("Opravdu smazat?");
+                        if ui.button("Ano").clicked() {
+                            smazat = Some(klic.clone());
+                        }
+                        if ui.button("Ne").clicked() {
+                            f.mazani = None;
+                        }
+                    } else {
+                        if ui.button("Smazat").clicked() {
+                            f.mazani = Some(klic.clone());
+                        }
+                        if ui.button("Upravit").clicked() {
+                            upravit = Some(klic);
+                        }
+                    }
+                });
+            });
+        }
+    });
+    if let Some((k, n)) = smazat {
+        match vlastni::smaz_a_prenacti(k, &n) {
+            Ok(()) => {
+                *chyba = None;
+                if f.uprava.as_ref() == Some(&(k, n)) {
+                    f.uprava = None;
+                }
+            }
+            Err(e) => *chyba = Some(e),
+        }
+        f.mazani = None;
+    }
+    if let Some((k, n)) = upravit {
+        match ems_model::library::user_dir().ok_or("Nelze zjistit domovskou složku (HOME)".to_string()).and_then(|d| vlastni::do_formulare(&d, k, &n)) {
+            Ok(nf) => {
+                *f = nf;
+                *chyba = None;
+            }
+            Err(e) => *chyba = Some(e),
+        }
+    }
+}
+
 /// Vykreslí okno. `otevrene` = None → zavřeno. Vrací, co se stalo.
 pub fn okno(ctx: &egui::Context, otevrene: &mut Option<Formular>, chyba_ulozeni: &mut Option<String>) -> Vysledek {
     let Some(f) = otevrene.as_mut() else {
@@ -52,6 +118,15 @@ pub fn okno(ctx: &egui::Context, otevrene: &mut Option<Formular>, chyba_ulozeni:
         .resizable(true)
         .default_width(340.0)
         .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut f.seznam, false, if f.uprava.is_some() { "Úprava součástky" } else { "Nová součástka" });
+                ui.selectable_value(&mut f.seznam, true, "Moje součástky");
+            });
+            ui.separator();
+            if f.seznam {
+                seznam(ui, f, chyba_ulozeni);
+                return;
+            }
             ui.horizontal(|ui| {
                 ui.label("Kategorie");
                 egui::ComboBox::from_id_salt("vlastni_kategorie")
@@ -166,7 +241,11 @@ pub fn okno(ctx: &egui::Context, otevrene: &mut Option<Formular>, chyba_ulozeni:
                             }
                         });
                     });
-                    pole(ui, "Q [kvar] (kladné = kapacitní dodávka)", &mut f.q_kvar);
+                    if f.druh_komp == vlastni::AKTIVNI_FILTR {
+                        ui.label("Aktivní filtr: Q = 0 (jalový výkon se nezadává).");
+                    } else {
+                        pole(ui, "Q [kvar] (kladné = kapacitní dodávka)", &mut f.q_kvar);
+                    }
                     pole(ui, "Un [kV]", &mut f.un);
                 }
                 Kategorie::Vlastni => {
@@ -230,7 +309,7 @@ pub fn okno(ctx: &egui::Context, otevrene: &mut Option<Formular>, chyba_ulozeni:
             ui.horizontal(|ui| {
                 if ui.add_enabled(chyby.is_empty(), egui::Button::new("Uložit")).clicked() {
                     let nazev = f.nazev.trim().to_string();
-                    match f.sestav().map_err(|e| e.join(" ")).and_then(vlastni::uloz) {
+                    match vlastni::uloz_formular(f) {
                         Ok(()) => vysledek = Vysledek::Ulozeno(nazev),
                         Err(e) => *chyba_ulozeni = Some(e),
                     }
