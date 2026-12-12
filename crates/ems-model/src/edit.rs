@@ -64,6 +64,7 @@ impl Network {
             loads: vec![],
             gens: vec![],
             motory: vec![],
+            podklad: None,
         }
     }
 

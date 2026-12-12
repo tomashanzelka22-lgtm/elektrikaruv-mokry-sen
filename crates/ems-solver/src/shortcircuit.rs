@@ -492,6 +492,7 @@ mod tests {
             loads: vec![],
             gens: vec![],
             motory: vec![],
+            podklad: None,
         }
     }
 
@@ -576,6 +577,7 @@ mod tests {
             loads: vec![],
             gens: vec![],
             motory: vec![],
+            podklad: None,
         };
         let r = solve_short_circuit(&n, ScOptions::default()).unwrap();
         let expected = 3000.0 / (3f64.sqrt() * 110.0);

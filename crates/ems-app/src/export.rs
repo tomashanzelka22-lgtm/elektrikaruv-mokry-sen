@@ -441,6 +441,7 @@ mod tests {
             loads: vec![],
             gens: vec![],
             motory: vec![],
+            podklad: None,
         }
     }
 

@@ -34,6 +34,20 @@ pub struct Network {
     /// Asynchronní motory (běžící = 3f zátěž; viz `all_loads`).
     #[serde(default)]
     pub motory: Vec<Motor>,
+    /// Podklad z DXF (jen kreslí se pod schématem; entity se načítají ze souboru).
+    #[serde(default)]
+    pub podklad: Option<PodkladNastaveni>,
+}
+
+/// Nastavení podkladu DXF uložené s projektem.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PodkladNastaveni {
+    pub cesta: String,
+    /// Měřítko: mm výkresu -> svět editoru.
+    pub meritko: f32,
+    pub posun: [f32; 2],
+    pub viditelny: bool,
+    pub pruhlednost: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

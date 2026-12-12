@@ -2,6 +2,8 @@
 //! úprava zátěží a jističů, fázový load flow a zkraty ČSN EN 60909-0.
 
 mod dxf;
+mod dxf_import;
+mod podklad_ui;
 mod export;
 mod kompenzace_ui;
 mod history;
@@ -111,6 +113,7 @@ struct App {
     /// Větev, jejíž okno selektivity je otevřené.
     selektivita_okno: Option<usize>,
     simulace: simulace_okno::Stav,
+    podklad: podklad_ui::Stav,
     new_un_kv: f64,
     new_len_m: f64,
     history: History<Network>,
@@ -146,9 +149,11 @@ impl App {
             Ok(n) => (n, format!("Načteno: {path}")),
             Err(e) => (empty_net(), format!("Chyba: {e}")),
         };
+        let podklad = podklad_ui::Stav::z_projektu(&net);
         Self {
             path,
             net,
+            podklad,
             lf: None,
             sc: None,
             view: View::None,
@@ -200,6 +205,7 @@ impl App {
         match read_net(&self.path) {
             Ok(n) => {
                 self.net = n;
+                self.podklad = podklad_ui::Stav::z_projektu(&self.net);
                 self.history.clear();
                 self.selected = None;
                 self.invalidate();
@@ -949,7 +955,7 @@ fn read_net(path: &str) -> Result<Network, String> {
 }
 
 fn empty_net() -> Network {
-    Network { name: "Nová síť".into(), base_mva: 100.0, f_hz: 50.0, buses: vec![], branches: vec![], loads: vec![], gens: vec![], motory: vec![] }
+    Network { name: "Nová síť".into(), base_mva: 100.0, f_hz: 50.0, buses: vec![], branches: vec![], loads: vec![], gens: vec![], motory: vec![], podklad: None }
 }
 
 /// Poloviční šířka přípojnice na obrazovce [px] a rozměry portů.
@@ -1040,6 +1046,9 @@ impl eframe::App for App {
         self.lf_warnings_window(ctx);
         selektivita_okno::okno(ctx, &mut self.selektivita_okno, &self.net, self.sc.as_ref());
         simulace_okno::okno(ctx, &mut self.simulace, &self.net);
+        if let Some(z) = self.podklad.panel(ctx, &mut self.net) {
+            self.status = z;
+        }
         match vlastni_okno::okno(ctx, &mut self.vlastni_okno, &mut self.vlastni_chyba) {
             vlastni_okno::Vysledek::Nic => {}
             vlastni_okno::Vysledek::Zavrit => {
@@ -1116,6 +1125,9 @@ impl eframe::App for App {
                 }
                 if ui.button("Zkraty (60909)").clicked() {
                     self.solve_sc();
+                }
+                if ui.button("Podklad DXF…").clicked() {
+                    self.podklad.okno = !self.podklad.okno;
                 }
                 if ui.button("Simulace dne").clicked() {
                     self.simulace.spust(&self.net);
@@ -2117,6 +2129,7 @@ impl App {
         };
         let sc = if self.view == View::ShortCircuit { self.sc.as_ref() } else { None };
 
+        self.podklad.kresli(&painter, &self.net, origin, zoom);
         // mřížka
         let mut step = view::GRID * zoom;
         while step < 8.0 {
