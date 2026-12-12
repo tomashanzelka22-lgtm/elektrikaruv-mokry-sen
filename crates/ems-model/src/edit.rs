@@ -24,6 +24,7 @@ pub struct Podsit {
     pub branches: Vec<Branch>,
     pub loads: Vec<Load>,
     pub gens: Vec<Gen>,
+    pub motory: Vec<crate::Motor>,
 }
 
 /// Volné jméno odvozené z `base` (bez koncových číslic) a čísla, které `taken` nezná.
@@ -235,6 +236,11 @@ impl Network {
                 s.gens.push(Gen { bus: a, ..g.clone() });
             }
         }
+        for m in &self.motory {
+            if let Some(a) = local(m.bus) {
+                s.motory.push(crate::Motor { bus: a, ..m.clone() });
+            }
+        }
         s
     }
 
@@ -271,6 +277,12 @@ impl Network {
             g.name = volne_jmeno(&g.name, "G", |c| self.gens.iter().any(|x| x.name == c));
             g.bus += base;
             self.gens.push(g);
+        }
+        for m in &s.motory {
+            let mut m = m.clone();
+            m.name = volne_jmeno(&m.name, "M", |c| self.motory.iter().any(|x| x.name == c));
+            m.bus += base;
+            self.motory.push(m);
         }
         (base..self.buses.len()).collect()
     }
@@ -524,6 +536,48 @@ mod tests {
         assert_eq!(n.gens[0].bus, 2);
         assert!(n.validate().is_ok());
         assert_eq!(n.remove_bus(9), Err(EditError::NoBus(9)));
+    }
+
+    #[test]
+    fn motory_copy_a_smazani() {
+        let mut n = Network::new_empty("t", 22.0);
+        let a = n.add_bus("A".into(), 22.0, [0.0, 0.0]);
+        let b = n.add_bus("B".into(), 22.0, [0.0, 0.0]);
+        n.add_branch("k1".into(), 0, a, line()).unwrap();
+        n.add_branch("k2".into(), a, b, line()).unwrap();
+        let mk = |name: &str, bus| crate::Motor { name: name.into(), bus, ..n_motor() };
+        n.motory.push(mk("M1", a));
+        n.motory.push(mk("M2", b));
+        let s = n.copy_podsit(&[b]);
+        assert_eq!(s.motory.len(), 1);
+        n.paste_podsit(&s, [10.0, 0.0]);
+        assert_eq!(n.motory.len(), 3);
+        assert_eq!(n.motory[2].bus, 3);
+        assert_eq!(n.motory[2].name, "M3");
+        n.remove_bus(a).unwrap();
+        assert_eq!(n.motory.len(), 2);
+        assert_eq!(n.motory[0].name, "M2");
+        assert_eq!(n.motory[0].bus, 1);
+        assert_eq!(n.motory[1].bus, 2);
+        let (done, _) = n.remove_buses(&[1]);
+        assert_eq!(done, 1);
+        assert_eq!(n.motory.len(), 1);
+        assert_eq!(n.motory[0].bus, 1);
+    }
+
+    fn n_motor() -> crate::Motor {
+        crate::Motor {
+            name: String::new(),
+            bus: 0,
+            p_kw: 30.0,
+            un_kv: 0.4,
+            cos_phi: 0.85,
+            ucinnost: 0.9,
+            ia_in: 6.0,
+            cos_rozbeh: 0.3,
+            rozbeh: Default::default(),
+            znacka: None,
+        }
     }
 
     #[test]
