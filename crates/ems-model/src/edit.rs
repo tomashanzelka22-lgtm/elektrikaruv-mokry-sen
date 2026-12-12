@@ -507,7 +507,7 @@ mod tests {
             name: "g".into(),
             bus: c,
             p_mw: 1.0,
-            znacka: None,
+            znacka: None, profil: Default::default(),
         });
         n.remove_bus(a).unwrap();
         assert_eq!(n.buses.len(), 3);

@@ -461,6 +461,9 @@ pub struct Load {
     pub conn: LoadConn,
     #[serde(default)]
     pub znacka: Option<Znacka>,
+    /// Denní profil zatížení pro časovou simulaci.
+    #[serde(default)]
+    pub profil: Profil,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -470,6 +473,78 @@ pub struct Gen {
     pub p_mw: f64,
     #[serde(default)]
     pub znacka: Option<Znacka>,
+    /// Denní profil výroby pro časovou simulaci.
+    #[serde(default)]
+    pub profil: Profil,
+}
+
+/// Typ denního profilu. Tvary jsou typické, orientační (ne oficiální TDD);
+/// hodnoty jsou násobky 0–1 jmenovitého výkonu po čtvrthodinách.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Profil {
+    #[default]
+    Konstantni,
+    Domacnost,
+    Kancelar,
+    Prumysl1Smena,
+    Prumysl3Smeny,
+    Osvetleni,
+    Fve,
+    Vitr,
+}
+
+impl Profil {
+    pub const VSE: [Profil; 8] = [
+        Profil::Konstantni, Profil::Domacnost, Profil::Kancelar, Profil::Prumysl1Smena,
+        Profil::Prumysl3Smeny, Profil::Osvetleni, Profil::Fve, Profil::Vitr,
+    ];
+
+    pub fn nazev(self) -> &'static str {
+        match self {
+            Profil::Konstantni => "Konstantní",
+            Profil::Domacnost => "Domácnost",
+            Profil::Kancelar => "Kancelář",
+            Profil::Prumysl1Smena => "Průmysl 1 směna",
+            Profil::Prumysl3Smeny => "Průmysl 3 směny",
+            Profil::Osvetleni => "Osvětlení",
+            Profil::Fve => "FVE",
+            Profil::Vitr => "Vítr",
+        }
+    }
+
+    /// Násobek 0–1 pro čtvrthodinu `k` (0..96).
+    pub fn hodnota(self, k: usize) -> f64 {
+        let h = (k % 96) as f64 / 4.0; // hodina dne
+        match self {
+            Profil::Konstantni => 1.0,
+            Profil::Vitr => 0.35,
+            Profil::Domacnost => {
+                // noční základ, ranní a hlavně večerní špička
+                0.25 + 0.3 * zvon(h, 7.5, 1.5) + 0.75 * zvon(h, 19.5, 2.2)
+            }
+            Profil::Kancelar => {
+                if (7.0..17.0).contains(&h) { 0.9 } else if (6.0..7.0).contains(&h) || (17.0..19.0).contains(&h) { 0.4 } else { 0.1 }
+            }
+            Profil::Prumysl1Smena => {
+                if (6.0..14.0).contains(&h) { 1.0 } else if (5.0..6.0).contains(&h) || (14.0..15.0).contains(&h) { 0.5 } else { 0.15 }
+            }
+            Profil::Prumysl3Smeny => 0.8 + 0.2 * zvon(h, 11.0, 5.0),
+            Profil::Osvetleni => {
+                if h < 6.0 || h >= 17.0 { 1.0 } else { 0.0 }
+            }
+            Profil::Fve => {
+                if (6.0..=20.0).contains(&h) {
+                    // vrchol kolem 13 h
+                    let t = ((h - 6.0) / 14.0).powf(0.9) * std::f64::consts::PI;
+                    t.sin().max(0.0)
+                } else { 0.0 }
+            }
+        }
+    }
+}
+
+fn zvon(x: f64, stred: f64, sigma: f64) -> f64 {
+    (-((x - stred) / sigma).powi(2) / 2.0).exp()
 }
 
 /// Náhradní π článek v per-unit.
@@ -717,7 +792,7 @@ mod tests {
         let z = Znacka { tvar: TvarZnacky::Kosoctverec, text: "AB".into() };
         net.branches[0].znacka = Some(z.clone());
         net.loads.push(Load { name: "V".into(), bus: 1, znacka: Some(z.clone()), ..Default::default() });
-        net.gens.push(Gen { name: "G".into(), bus: 1, p_mw: 0.1, znacka: Some(z.clone()) });
+        net.gens.push(Gen { name: "G".into(), bus: 1, p_mw: 0.1, znacka: Some(z.clone()), profil: Default::default() });
         let back = Network::from_ron(&net.to_ron()).unwrap();
         assert_eq!(back.branches[0].znacka, Some(z.clone()));
         assert_eq!(back.loads.last().unwrap().znacka, Some(z.clone()));

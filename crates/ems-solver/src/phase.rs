@@ -640,7 +640,7 @@ mod tests {
     /// 1f zátěž na fázi A: proud N = proud A, fáze A padá nejvíc, vzniká nesymetrie.
     #[test]
     fn single_phase_load_returns_through_neutral() {
-        let load = Load { name: "Z".into(), bus: 2, p_mw: 0.01, q_mvar: 0.0, conn: LoadConn::Phase(Ph::A), znacka: None };
+        let load = Load { name: "Z".into(), bus: 2, p_mw: 0.01, q_mvar: 0.0, conn: LoadConn::Phase(Ph::A), znacka: None, profil: Default::default() };
         let net = trafo_cable_net(load, VectorGroup::Dyn11);
         let r = solve_phase_load_flow(&net, PhaseOptions::default()).unwrap();
         let k = &r.branches[1];
@@ -662,7 +662,7 @@ mod tests {
     #[test]
     fn vector_group_phase_shift() {
         for (vg, shift) in [(VectorGroup::Dyn11, 30.0), (VectorGroup::Dyn1, -30.0), (VectorGroup::YNyn0, 0.0)] {
-            let load = Load { name: "Z".into(), bus: 2, p_mw: 0.0, q_mvar: 0.0, conn: LoadConn::Wye, znacka: None };
+            let load = Load { name: "Z".into(), bus: 2, p_mw: 0.0, q_mvar: 0.0, conn: LoadConn::Wye, znacka: None, profil: Default::default() };
             let net = trafo_cable_net(load, vg);
             let r = solve_phase_load_flow(&net, PhaseOptions::default()).unwrap();
             let d = r.buses[1].angle_deg[0] - r.buses[0].angle_deg[0];
@@ -674,7 +674,7 @@ mod tests {
     /// TN-S kabel + 1f zátěž L–N: PE bez proudu, N nese proud fáze.
     #[test]
     fn tns_pe_carries_no_load_current() {
-        let load = Load { name: "Z".into(), bus: 2, p_mw: 0.01, q_mvar: 0.0, conn: LoadConn::Phase(Ph::A), znacka: None };
+        let load = Load { name: "Z".into(), bus: 2, p_mw: 0.01, q_mvar: 0.0, conn: LoadConn::Phase(Ph::A), znacka: None, profil: Default::default() };
         let mut net = trafo_cable_net(load, VectorGroup::Dyn11);
         net.buses[1].bond_n_pe = true;
         if let BranchKind::Line(p) = &mut net.branches[1].kind {

@@ -40,7 +40,7 @@ pub struct ZdrojType {
 impl ZdrojType {
     /// Generátor v modelu (model zná jen činný výkon).
     pub fn to_gen(&self, name: String, bus: BusId) -> Gen {
-        Gen { name, bus, p_mw: self.p_mw, znacka: None }
+        Gen { name, bus, p_mw: self.p_mw, znacka: None, profil: Default::default() }
     }
 }
 
@@ -66,7 +66,7 @@ impl KompenzaceType {
     /// admitancí. Skutečná dodávka Q kondenzátoru klesá s druhou mocninou napětí
     /// (Q = Qn·(U/Un)²), zde na napětí nezávisí.
     pub fn to_load(&self, name: String, bus: BusId) -> Load {
-        Load { name, bus, p_mw: 0.005 * self.q_mvar.abs(), q_mvar: self.q_mvar, conn: LoadConn::Wye, znacka: None }
+        Load { name, bus, p_mw: 0.005 * self.q_mvar.abs(), q_mvar: self.q_mvar, conn: LoadConn::Wye, znacka: None, profil: Default::default() }
     }
 }
 
