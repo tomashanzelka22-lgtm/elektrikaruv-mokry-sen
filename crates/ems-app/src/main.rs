@@ -1,6 +1,7 @@
 //! Desktop editor. Prototyp: jednopólové schéma, kreslení a úprava sítě, undo/redo,
 //! úprava zátěží a jističů, fázový load flow a zkraty ČSN EN 60909-0.
 
+mod export;
 mod history;
 mod library_picker;
 mod logic;
@@ -920,6 +921,20 @@ impl eframe::App for App {
                 }
                 if ui.button("Uložit").clicked() {
                     self.save();
+                }
+                if ui.button("PDF protokol").clicked() {
+                    let cesta = export::cesta_s_priponou(&self.path, "pdf");
+                    self.status = match export::uloz_pdf(&self.net, self.lf.as_ref(), self.sc.as_ref(), &cesta) {
+                        Ok(()) => format!("Protokol uložen: {cesta}"),
+                        Err(e) => format!("Chyba exportu: {e}"),
+                    };
+                }
+                if ui.button("Kusovník CSV").clicked() {
+                    let cesta = export::cesta_s_priponou(&self.path, "csv");
+                    self.status = match export::uloz_csv(&self.net, &cesta) {
+                        Ok(()) => format!("Kusovník uložen: {cesta}"),
+                        Err(e) => format!("Chyba exportu: {e}"),
+                    };
                 }
                 ui.separator();
                 if ui.add_enabled(self.history.can_undo(), egui::Button::new("⬅")).on_hover_text("Zpět (Ctrl+Z)").clicked() {
