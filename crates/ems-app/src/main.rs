@@ -2,6 +2,7 @@
 //! úprava zátěží a jističů, fázový load flow a zkraty ČSN EN 60909-0.
 
 mod export;
+mod kompenzace_ui;
 mod history;
 mod library_picker;
 mod logic;
@@ -1256,6 +1257,14 @@ impl App {
         }
         if ui.button("+ Přidat zátěž").clicked() {
             self.net.loads.push(Load { name: format!("Z{}", n_loads + 1), bus: i, p_mw: 0.003, q_mvar: 0.0, conn: LoadConn::Phase(Ph::A), znacka: None });
+            changed = true;
+        }
+        ui.separator();
+        if let Some((typ, pocet)) = kompenzace_ui::kompenzace_ui(ui, &self.net, i) {
+            for k in 0..pocet {
+                let name = format!("{} {}", typ.name, self.net.loads.len() + 1 + k);
+                self.net.loads.push(typ.to_load(name, i));
+            }
             changed = true;
         }
         if changed {
