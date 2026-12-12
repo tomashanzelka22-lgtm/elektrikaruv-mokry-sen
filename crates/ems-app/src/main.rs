@@ -1,6 +1,7 @@
 //! Desktop editor. Prototyp: jednopólové schéma, kreslení a úprava sítě, undo/redo,
 //! úprava zátěží a jističů, fázový load flow a zkraty ČSN EN 60909-0.
 
+mod dxf;
 mod export;
 mod kompenzace_ui;
 mod history;
@@ -1051,6 +1052,13 @@ impl eframe::App for App {
                     let cesta = export::cesta_s_priponou(&self.path, "pdf");
                     self.status = match export::uloz_pdf(&self.net, self.lf.as_ref(), self.sc.as_ref(), &cesta) {
                         Ok(()) => format!("Protokol uložen: {cesta}"),
+                        Err(e) => format!("Chyba exportu: {e}"),
+                    };
+                }
+                if ui.button("Export DXF").clicked() {
+                    let cesta = export::cesta_s_priponou(&self.path, "dxf");
+                    self.status = match dxf::uloz_dxf(&self.net, &cesta) {
+                        Ok(()) => format!("DXF uloženo: {cesta}"),
                         Err(e) => format!("Chyba exportu: {e}"),
                     };
                 }
