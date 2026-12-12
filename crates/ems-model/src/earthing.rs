@@ -65,8 +65,17 @@ impl Default for EarthingParams {
     }
 }
 
+/// Větev galvanicky propojuje uzly: vedení, tlumivka a zapnutý spínač (trafo ne).
+fn conducts(b: &crate::Branch) -> bool {
+    match &b.kind {
+        BranchKind::Line(_) | BranchKind::Reactor(_) => true,
+        BranchKind::Switch(_) => b.in_service(),
+        BranchKind::Transformer(_) => false,
+    }
+}
+
 impl Network {
-    /// Uzly galvanicky spojené s `bus` (jen přes vedení, trafo odděluje), včetně `bus`.
+    /// Uzly galvanicky spojené s `bus` (přes vedení, tlumivku a zapnutý spínač; trafo odděluje), včetně `bus`.
     /// Pořadí = BFS od `bus` (nejbližší první).
     pub fn galvanic_island(&self, bus: BusId) -> Vec<BusId> {
         let n = self.buses.len();
@@ -81,7 +90,7 @@ impl Network {
             for br in self
                 .branches
                 .iter()
-                .filter(|b| matches!(b.kind, BranchKind::Line(_)))
+                .filter(|b| conducts(b))
             {
                 let v = if br.from == u {
                     br.to
@@ -121,7 +130,7 @@ impl Network {
         let in_island = |b: BusId| island.contains(&b);
         let line_ids: Vec<usize> = (0..self.branches.len())
             .filter(|&k| {
-                matches!(self.branches[k].kind, BranchKind::Line(_))
+                conducts(&self.branches[k])
                     && in_island(self.branches[k].from)
             })
             .collect();
@@ -549,5 +558,46 @@ mod tests {
         for s in EarthingSystem::ALL {
             assert!(s.describe().starts_with(s.label()));
         }
+    }
+
+    fn sw(name: &str, from: usize, to: usize, closed: bool) -> Branch {
+        Branch { from_port: None, to_port: None, znacka: None,
+            name: name.into(), from, to,
+            kind: BranchKind::Switch(SwitchParams { closed, ..Default::default() }),
+            protection: None,
+        }
+    }
+
+    fn chain(closed: bool) -> Network {
+        let mut n = small();
+        n.buses.push(bus("B3", 0.4, BusKind::Pq));
+        n.buses.push(bus("B4", 0.4, BusKind::Pq));
+        n.branches.truncate(2); // T, K1 (TS-B1)
+        n.branches.push(sw("Q", 2, 3, closed));
+        n.branches.push(Branch { from_port: None, to_port: None, znacka: None,
+            name: "L".into(), from: 3, to: 4,
+            kind: BranchKind::Reactor(ReactorParams::default()),
+            protection: None,
+        });
+        n.branches.push(line("K3", 4, 5));
+        n
+    }
+
+    #[test]
+    fn island_through_switch_and_reactor() {
+        let mut n = chain(true);
+        assert_eq!(n.galvanic_island(1).len(), 5);
+        n.apply_earthing(1, EarthingSystem::TnS, EarthingParams::default()).unwrap();
+        assert_eq!(n.detect_earthing(5), Some(EarthingSystem::TnS));
+        assert_eq!(n.detect_earthing(3), Some(EarthingSystem::TnS));
+        assert_eq!(n.buses[1].earthing, Some(EarthingSystem::TnS));
+        assert!(matches!(&n.branches[4].kind, BranchKind::Line(p) if p.pe.is_some()));
+    }
+
+    #[test]
+    fn open_switch_splits_island() {
+        let n = chain(false);
+        assert_eq!(n.galvanic_island(1).len(), 2);
+        assert_eq!(n.galvanic_island(4).len(), 3);
     }
 }
