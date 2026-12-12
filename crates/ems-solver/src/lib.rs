@@ -7,6 +7,7 @@ use ems_model::{BusKind, Network};
 use nalgebra::{DMatrix, DVector};
 use num_complex::Complex64 as C64;
 
+pub mod dimenzovani;
 pub mod feasibility;
 pub mod loadflow;
 pub mod phase;

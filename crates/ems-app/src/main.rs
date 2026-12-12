@@ -20,6 +20,7 @@ use ems_model::{
     BranchKind, BusKind, EarthingParams, EarthingSystem, EditError, LineParams, Load, LoadConn, McbCurve, Network, NeutralParams,
     Gen, Ph, Port, ProtKind, Protection, ReactorParams, SwitchKind, SwitchParams,
 };
+use ems_solver::dimenzovani;
 use ems_solver::{
     phase::PhaseOptions, solve_phase_checked, solve_short_circuit, PhaseBusResult, PhaseLfResult, ScOptions, ScResult,
 };
@@ -993,6 +994,17 @@ impl eframe::App for App {
                 for w in &self.lint_cache {
                     ui.colored_label(ORANGE, format!("⚠ {w}"));
                 }
+                if let Some(r) = &self.lf {
+                    for n in dimenzovani::kontrola_jistice_kabelu(&self.net, r).iter().filter(|n| !n.ok) {
+                        ui.colored_label(RED, format!("✖ Jistič–kabel: {}", n.text));
+                    }
+                    for (i, du) in dimenzovani::ubytek_pct(&self.net, r) {
+                        let mez = dimenzovani::mez_ubytku_pct(&self.net, i);
+                        if du.abs() > mez {
+                            ui.colored_label(ORANGE, format!("⚠ Úbytek na {}: {:.2} % > {mez:.0} %", self.net.buses[i].name, du.abs()));
+                        }
+                    }
+                }
             });
         });
 
@@ -1378,6 +1390,9 @@ impl App {
         let lib_prot = self.ochrana;
         let ik3_from = self.sc.as_ref().and_then(|r| r.buses.get(self.net.branches[k].from)).map(|b| b.ik3_max_ka);
         let mut changed = false;
+        let lf_ib = self.lf.as_ref().and_then(|r| dimenzovani::ib_vetve(r, k));
+        let kv_from = self.net.buses[self.net.branches[k].from].v_nom_kv;
+        let mut navrh_msg: Option<String> = None;
         let from = self.net.buses[self.net.branches[k].from].name.clone();
         let to = self.net.buses[self.net.branches[k].to].name.clone();
         let br = &mut self.net.branches[k];
@@ -1421,6 +1436,23 @@ impl App {
                     if let Some(c) = cable {
                         *p = c.to_line(p.length_km);
                         changed = true;
+                    }
+                }
+                if ui
+                    .button("Navrhnout kabel")
+                    .on_hover_text("Nejmenší kabel z knihovny pro Ib z posledního load flow (úbytek do 5 %), délka zůstane.")
+                    .clicked()
+                {
+                    match lf_ib {
+                        None => navrh_msg = Some("Navrhnout kabel: nejdřív spusť Load flow.".to_string()),
+                        Some(ib) => match dimenzovani::navrhni_kabel(ib, p.length_km, kv_from, dimenzovani::MEZ_UBYTEK_OSTATNI_PCT, None, p.pe.is_some()) {
+                            Some(c) => {
+                                *p = c.to_line(p.length_km);
+                                changed = true;
+                                navrh_msg = Some(format!("Navržen kabel {} (Ib {ib:.1} A, Iz {:.0} A)", c.name, c.iz_a));
+                            }
+                            None => navrh_msg = Some(format!("Pro Ib {ib:.1} A nebyl v knihovně vhodný kabel.")),
+                        },
                     }
                 }
                 ui.label(match (p.neutral.is_some(), p.pe.is_some()) {
@@ -1561,6 +1593,9 @@ impl App {
         }
         if changed {
             self.commit_edit(before);
+        }
+        if let Some(m) = navrh_msg {
+            self.status = m;
         }
 
         if let Some(r) = self.lf.as_ref().map(|r| &r.branches[k]) {
@@ -1751,6 +1786,13 @@ impl App {
         let font = FontId::proportional(12.0);
         let small = FontId::proportional(11.0);
         let lf = if self.view == View::LoadFlow { self.lf.as_ref() } else { None };
+        let (ubytky, zle_jistice): (Vec<f64>, Vec<usize>) = match lf {
+            Some(r) => (
+                dimenzovani::ubytek_pct(&self.net, r).into_iter().map(|(_, p)| p).collect(),
+                dimenzovani::kontrola_jistice_kabelu(&self.net, r).iter().filter(|n| !n.ok).map(|n| n.vetev).collect(),
+            ),
+            None => (Vec::new(), Vec::new()),
+        };
         let sc = if self.view == View::ShortCircuit { self.sc.as_ref() } else { None };
 
         // mřížka
@@ -1787,6 +1829,7 @@ impl App {
             let res = lf.and_then(|r| r.branches.get(k));
             let check = sc.and_then(|r| r.checks.iter().find(|c| c.branch == k));
             let col = match (res, check) {
+                _ if zle_jistice.contains(&k) => RED,
                 (Some(r), _) => loading_color(r.loading_pct),
                 (_, Some(c)) => ok_color(c.ok()),
                 _ => GRAY,
@@ -2076,7 +2119,15 @@ impl App {
                 } else {
                     format!("{}…{}", fmt_u(lo, bus.v_nom_kv), fmt_u(hi, bus.v_nom_kv))
                 };
-                painter.text(below, Align2::CENTER_TOP, format!("{u}  ΔU {:.2} %  nesym {:.2} %", b.worst_drop_pct(), b.vuf_pct), small.clone(), col);
+                let du = ubytky.get(i).copied().unwrap_or(0.0).abs();
+                let du_col = if du <= dimenzovani::MEZ_UBYTEK_SVETLO_PCT {
+                    GREEN
+                } else if du <= dimenzovani::MEZ_UBYTEK_OSTATNI_PCT {
+                    ORANGE
+                } else {
+                    RED
+                };
+                painter.text(below, Align2::CENTER_TOP, format!("{u}  ΔU {:.2} %  nesym {:.2} %", b.worst_drop_pct(), b.vuf_pct), small.clone(), du_col);
             }
             if let Some(s) = sres {
                 let zs = s.zs_ohm.map(|z| format!("  Zs {z:.3} Ω")).unwrap_or_default();
