@@ -219,6 +219,7 @@ mod tests {
             branches,
             loads: vec![Load { name: "L".into(), bus: 2, p_mw: 1.0, q_mvar: 0.3, conn: Default::default(), znacka: None }],
             gens: vec![],
+            motory: vec![],
         }
     }
 

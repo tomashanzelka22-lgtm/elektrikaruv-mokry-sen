@@ -351,7 +351,7 @@ pub fn solve_phase_load_flow(net: &Network, opt: PhaseOptions) -> Result<PhaseLf
     let nref = |b: usize| if active[node(b, N)] { Some(node(b, N)) } else { None };
     let mut elems: Vec<PowerElement> = Vec::new();
     let to_pu = |mw: f64, mvar: f64| C64::new(mw, mvar) / (net.base_mva / 3.0);
-    for l in &net.loads {
+    for l in &net.all_loads() {
         let s = to_pu(l.p_mw, l.q_mvar);
         let b = l.bus;
         // Hvězda bez vodiče N (VN/VVN, izolovaná soustava) = plovoucí hvězda → ekvivalentní trojúhelník.
@@ -583,6 +583,7 @@ mod tests {
             branches: vec![Branch { from_port: None, to_port: None, znacka: None, protection: None, name: "V".into(), from: 0, to: 1, kind: BranchKind::Line(lp.clone()) }],
             loads: vec![],
             gens: vec![],
+            motory: vec![],
         };
         let r = solve_phase_load_flow(&net, PhaseOptions::default()).unwrap();
         let z = C64::new(lp.r_ohm_km, lp.x_ohm_km);
@@ -634,6 +635,7 @@ mod tests {
             ],
             loads: vec![load],
             gens: vec![],
+            motory: vec![],
         }
     }
 

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 pub mod earthing;
 pub mod edit;
 pub mod library;
+pub mod motory_lib;
 pub mod ochrany_lib;
 pub mod prvky_lib;
 pub mod vlastni;
@@ -30,6 +31,9 @@ pub struct Network {
     pub loads: Vec<Load>,
     #[serde(default)]
     pub gens: Vec<Gen>,
+    /// Asynchronní motory (běžící = 3f zátěž; viz `all_loads`).
+    #[serde(default)]
+    pub motory: Vec<Motor>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -463,6 +467,72 @@ pub struct Load {
     pub znacka: Option<Znacka>,
 }
 
+/// Způsob rozběhu asynchronního motoru.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub enum Rozbeh {
+    /// Přímý rozběh (záběrný proud Ia).
+    #[default]
+    Primy,
+    /// Přepínač Y/D: záběrný proud 1/3.
+    HvezdaTrojuhelnik,
+    /// Softstart: omezení záběrného proudu na násobek In.
+    SoftStart(f64),
+    /// Frekvenční měnič: záběrný proud 1·In.
+    Menic,
+}
+
+fn default_cos_rozbeh() -> f64 {
+    0.3
+}
+
+/// Asynchronní motor na přípojnici.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Motor {
+    pub name: String,
+    pub bus: BusId,
+    /// Mechanický výkon na hřídeli [kW].
+    pub p_kw: f64,
+    pub un_kv: f64,
+    pub cos_phi: f64,
+    /// Účinnost (0–1).
+    pub ucinnost: f64,
+    /// Záběrný proud / jmenovitý proud.
+    pub ia_in: f64,
+    /// Účiník při rozběhu.
+    #[serde(default = "default_cos_rozbeh")]
+    pub cos_rozbeh: f64,
+    #[serde(default)]
+    pub rozbeh: Rozbeh,
+    #[serde(default)]
+    pub znacka: Option<Znacka>,
+}
+
+impl Motor {
+    /// Příkon z sítě [kW].
+    pub fn p_el_kw(&self) -> f64 {
+        self.p_kw / self.ucinnost.max(1e-6)
+    }
+
+    /// Jmenovitý proud [A].
+    pub fn in_a(&self) -> f64 {
+        self.p_el_kw() * 1e3 / (3f64.sqrt() * self.un_kv * 1e3 * self.cos_phi.max(1e-6))
+    }
+
+    /// Běžící motor jako 3f zátěž (P = p_kw/η, Q z cos φ).
+    pub fn as_load(&self) -> Load {
+        let p_mw = self.p_el_kw() / 1e3;
+        let c = self.cos_phi.clamp(1e-6, 1.0);
+        Load {
+            name: self.name.clone(),
+            bus: self.bus,
+            p_mw,
+            q_mvar: p_mw * (1.0 - c * c).sqrt() / c,
+            conn: LoadConn::Wye,
+            znacka: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Gen {
     pub name: String,
@@ -503,6 +573,9 @@ impl Network {
 
     pub fn validate(&self) -> Result<(), ModelError> {
         let n = self.buses.len();
+        if let Some(m) = self.motory.iter().find(|m| m.bus >= n) {
+            return Err(ModelError::BadBus(m.name.clone()));
+        }
         for br in &self.branches {
             if br.from >= n || br.to >= n {
                 return Err(ModelError::BadBus(br.name.clone()));
@@ -513,6 +586,13 @@ impl Network {
             return Err(ModelError::SlackCount(slacks));
         }
         Ok(())
+    }
+
+    /// Zátěže včetně běžících motorů (motory jako 3f zátěže). Solvery sčítají tohle.
+    pub fn all_loads(&self) -> Vec<Load> {
+        let mut v = self.loads.clone();
+        v.extend(self.motory.iter().map(Motor::as_load));
+        v
     }
 
     /// Základní impedance uzlu [Ω].
