@@ -454,7 +454,7 @@ mod tests {
         let c = to_csv(&kusovnik(&sit()));
         assert!(c.starts_with('\u{feff}'));
         assert!(c.lines().next().unwrap().contains("Typ prvku;Název"));
-        assert!(c.contains(";350,0;m"));
+        assert!(c.contains(";350;m"));
     }
 
     #[test]
