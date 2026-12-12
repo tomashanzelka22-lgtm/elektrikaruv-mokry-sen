@@ -9,6 +9,7 @@ mod multiline;
 mod symbols;
 mod tools;
 mod view;
+mod vyber;
 mod vlastni_okno;
 
 use eframe::egui::{self, Align2, Color32, FontId, PointerButton, Pos2, Rect, Sense, Stroke, Vec2};
@@ -73,6 +74,12 @@ struct App {
     view: View,
     status: String,
     selected: Option<Sel>,
+    /// Multivýběr přípojnic (Shift + klik / obdélník).
+    multisel: std::collections::BTreeSet<usize>,
+    /// Schránka v aplikaci (kopie podsítě).
+    clip: Option<ems_model::edit::Podsit>,
+    /// Výběrový obdélník v obrazovkových souřadnicích (začátek, konec).
+    rubber: Option<(Pos2, Pos2)>,
     pan: Vec2,
     zoom: f32,
     tool: Tool,
@@ -137,6 +144,9 @@ impl App {
             view: View::None,
             status,
             selected: None,
+            multisel: Default::default(),
+            clip: None,
+            rubber: None,
             pan: Vec2::new(40.0, 40.0),
             zoom: 1.0,
             tool: Tool::Select,
@@ -301,6 +311,8 @@ impl App {
         if !ok {
             self.selected = None;
         }
+        let nb = self.net.buses.len();
+        self.multisel.retain(|&i| i < nb);
         if self.selected_load.is_some_and(|l| l >= self.net.loads.len()) {
             self.selected_load = None;
         }
@@ -399,6 +411,88 @@ impl App {
         }
     }
 
+    /// Přípojnice pro hromadné operace: multivýběr, jinak jednotlivě vybraná.
+    fn vybrane_prip(&self) -> Vec<usize> {
+        if !self.multisel.is_empty() {
+            self.multisel.iter().copied().collect()
+        } else if let Some(Sel::Bus(i)) = self.selected {
+            vec![i]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn delete_multi(&mut self) {
+        let ids = self.vybrane_prip();
+        let before = self.net.clone();
+        let (hotovo, pres) = self.net.remove_buses(&ids);
+        if hotovo > 0 {
+            self.history.push(before);
+            self.invalidate();
+        }
+        self.multisel.clear();
+        self.selected = None;
+        self.fix_selection();
+        self.status = match (hotovo, pres.is_empty()) {
+            (_, true) => format!("Smazáno přípojnic: {hotovo}."),
+            (_, false) => format!("Smazáno přípojnic: {hotovo}. Bilanční uzel ({}) nelze smazat, přeskočen.", pres.join(", ")),
+        };
+    }
+
+    fn copy_multi(&mut self) {
+        let ids = self.vybrane_prip();
+        if ids.is_empty() {
+            return;
+        }
+        let c = self.net.copy_podsit(&ids);
+        self.status = format!("Zkopírováno: {} přípojnic, {} větví.", c.buses.len(), c.branches.len());
+        self.clip = Some(c);
+    }
+
+    fn paste_multi(&mut self) {
+        let Some(mut c) = self.clip.take() else {
+            self.status = "Schránka je prázdná.".into();
+            return;
+        };
+        let off = [2.0 * view::GRID; 2];
+        if let Some(ids) = self.edit(|n| Ok(n.paste_podsit(&c, off))) {
+            self.status = format!("Vloženo přípojnic: {}.", ids.len());
+            self.multisel = ids.into_iter().collect();
+            self.selected = None;
+        }
+        // další vložení jde o další dva kroky dál
+        for b in &mut c.buses {
+            b.pos = [b.pos[0] + off[0], b.pos[1] + off[1]];
+        }
+        self.clip = Some(c);
+    }
+
+    fn zarovnat_multi(&mut self, vodorovne: bool) {
+        let sel = self.multisel.clone();
+        self.edit(|n| {
+            let mut pos: Vec<[f32; 2]> = n.buses.iter().map(|b| b.pos).collect();
+            vyber::zarovnat(&mut pos, &sel, vodorovne);
+            for (b, p) in n.buses.iter_mut().zip(pos) {
+                b.pos = p;
+            }
+            Ok::<(), EditError>(())
+        });
+    }
+
+    fn multi_panel(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Vlastnosti");
+        ui.label(format!("Vybráno přípojnic: {}", self.multisel.len()));
+        ui.horizontal(|ui| {
+            if ui.button("Zarovnat vodorovně").clicked() {
+                self.zarovnat_multi(true);
+            }
+            if ui.button("Zarovnat svisle").clicked() {
+                self.zarovnat_multi(false);
+            }
+        });
+        ui.label("Tah kterékoli vybrané přípojnice posune všechny. Delete = smazat, Ctrl/Cmd+C / V = kopírovat / vložit, Esc = zrušit výběr.");
+    }
+
     fn handle_keys(&mut self, ctx: &egui::Context) {
         if ctx.wants_keyboard_input() {
             return;
@@ -406,7 +500,10 @@ impl App {
         let multi = self.multi;
         let (mut undo, mut redo, mut esc, mut del, mut bs) = (false, false, false, false, false);
         let mut tool = None;
+        let (mut all, mut copy, mut paste) = (false, false, false);
         ctx.input(|i| {
+            copy = i.events.iter().any(|e| matches!(e, egui::Event::Copy));
+            paste = i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)));
             esc = i.key_pressed(egui::Key::Escape);
             let cmd = i.modifiers.command;
             if cmd && i.key_pressed(egui::Key::Z) {
@@ -416,6 +513,9 @@ impl App {
                     undo = true;
                 }
             }
+            all = cmd && i.key_pressed(egui::Key::A);
+            copy |= cmd && i.key_pressed(egui::Key::C);
+            paste |= cmd && i.key_pressed(egui::Key::V);
             if cmd && i.key_pressed(egui::Key::Y) {
                 redo = true;
             }
@@ -435,6 +535,23 @@ impl App {
         if redo {
             self.redo();
         }
+        if !multi {
+            if all {
+                self.multisel = (0..self.net.buses.len()).collect();
+                self.selected = None;
+                self.status = format!("Vybráno přípojnic: {}", self.multisel.len());
+            }
+            if copy {
+                self.copy_multi();
+            }
+            if paste {
+                self.paste_multi();
+            }
+        }
+        if esc && !self.multisel.is_empty() {
+            self.multisel.clear();
+            esc = false;
+        }
         if esc && !self.multi {
             if self.link_from.is_some() {
                 // Esc jen zruší rozdělané tažení
@@ -448,7 +565,9 @@ impl App {
         if let Some(t) = tool {
             self.set_tool(t);
         }
-        if (del || bs) && self.tool == Tool::Select && self.selected.is_some() {
+        if (del || bs) && self.tool == Tool::Select && !self.multisel.is_empty() {
+            self.delete_multi();
+        } else if (del || bs) && self.tool == Tool::Select && self.selected.is_some() {
             self.delete_selected();
         } else if del {
             self.set_tool(Tool::Delete);
@@ -981,6 +1100,7 @@ impl eframe::App for App {
 
         egui::SidePanel::right("props").default_width(370.0).show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| match self.selected {
+                _ if self.multisel.len() > 1 => self.multi_panel(ui),
                 Some(Sel::Bus(i)) => self.bus_panel(ui, i),
                 Some(Sel::Branch(k)) => self.branch_panel(ui, k),
                 None => {
@@ -1760,7 +1880,27 @@ impl App {
         let (resp, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
         let canvas_rect = resp.rect;
         // posun plochy: tah levým na prázdném místě (prvky mají přednost), nebo pravým / prostředním
-        if resp.dragged_by(PointerButton::Primary)
+        let shift = ui.input(|i| i.modifiers.shift);
+        if !self.multi && resp.drag_started_by(PointerButton::Primary) && shift {
+            if let Some(p) = resp.interact_pointer_pos() {
+                self.rubber = Some((p, p));
+            }
+        }
+        if let Some((a, _)) = self.rubber {
+            if let Some(p) = ui.input(|i| i.pointer.latest_pos()) {
+                self.rubber = Some((a, p));
+            }
+            if resp.drag_stopped() {
+                let (a, b) = self.rubber.take().unwrap();
+                let (o, z) = (canvas_rect.min.to_vec2() + self.pan, self.zoom);
+                let pos: Vec<[f32; 2]> = self.net.buses.iter().map(|b| b.pos).collect();
+                let hit = vyber::v_obdelniku(&pos, view::screen_to_world(a, o, z), view::screen_to_world(b, o, z));
+                self.multisel.extend(hit);
+                self.selected = None;
+                self.selected_load = None;
+            }
+        }
+        if (resp.dragged_by(PointerButton::Primary) && self.rubber.is_none())
             || resp.dragged_by(PointerButton::Secondary)
             || resp.dragged_by(PointerButton::Middle)
         {
@@ -1789,6 +1929,9 @@ impl App {
         let pointer = ui.input(|i| i.pointer.latest_pos());
         let mut act: Option<Act> = None;
         if resp.clicked() {
+            if !shift {
+                self.multisel.clear();
+            }
             self.selected = None;
             self.selected_load = None;
             if !self.multi && self.tool.places() {
@@ -2005,19 +2148,41 @@ impl App {
                 if r.drag_started_by(PointerButton::Primary) {
                     self.history.push(self.net.clone());
                 }
+                if r.drag_started() && !self.multisel.contains(&i) {
+                    self.multisel.clear();
+                }
+                if r.clicked() {
+                    if shift {
+                        if self.multisel.is_empty() {
+                            if let Some(Sel::Bus(j)) = self.selected {
+                                self.multisel.insert(j);
+                            }
+                        }
+                        vyber::prepnout(&mut self.multisel, i);
+                    } else {
+                        self.multisel.clear();
+                    }
+                }
                 if r.drag_started() || r.clicked() {
                     new_sel = Some(Sel::Bus(i));
                     self.selected_load = None;
                 }
+                let skupina = self.multisel.contains(&i) && self.multisel.len() > 1;
                 if r.dragged_by(PointerButton::Primary) {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
                     let d = r.drag_delta() / zoom;
-                    self.net.buses[i].pos[0] += d.x;
-                    self.net.buses[i].pos[1] += d.y;
+                    let ids: Vec<usize> = if skupina { self.multisel.iter().copied().collect() } else { vec![i] };
+                    for j in ids {
+                        self.net.buses[j].pos[0] += d.x;
+                        self.net.buses[j].pos[1] += d.y;
+                    }
                 }
                 if r.drag_stopped() {
-                    let p = self.net.buses[i].pos;
-                    self.net.buses[i].pos = view::snap_pos(p);
+                    let ids: Vec<usize> = if skupina { self.multisel.iter().copied().collect() } else { vec![i] };
+                    for j in ids {
+                        let p = self.net.buses[j].pos;
+                        self.net.buses[j].pos = view::snap_pos(p);
+                    }
                     self.rev += 1;
                 }
             }
@@ -2083,6 +2248,10 @@ impl App {
                     painter.circle_filled(pc, PORT_R, fill);
                     painter.circle_stroke(pc, PORT_R, Stroke::new(1.5_f32, col));
                 }
+            }
+            if self.multisel.contains(&i) {
+                painter.rect_filled(rect.expand(4.0), 3.0_f32, BLUE.gamma_multiply(0.25));
+                painter.rect_stroke(rect.expand(4.0), 3.0_f32, Stroke::new(2.0_f32, BLUE), egui::StrokeKind::Outside);
             }
             if self.selected == Some(Sel::Bus(i)) || new_sel == Some(Sel::Bus(i)) {
                 painter.rect_stroke(rect.expand(3.0), 3.0_f32, Stroke::new(1.5_f32, text_col), egui::StrokeKind::Outside);
@@ -2212,6 +2381,11 @@ impl App {
             }
         }
 
+        if let Some((a, b)) = self.rubber {
+            let r = Rect::from_two_pos(a, b);
+            painter.rect_filled(r, 0.0_f32, BLUE.gamma_multiply(0.15));
+            painter.rect_stroke(r, 0.0_f32, Stroke::new(1.0_f32, BLUE), egui::StrokeKind::Inside);
+        }
         if new_sel.is_some() {
             self.selected = new_sel;
         }

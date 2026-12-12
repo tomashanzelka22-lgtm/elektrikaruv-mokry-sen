@@ -1,6 +1,6 @@
 //! Editační operace nad sítí (přidání/odebrání prvků s přečíslováním, kontroly).
 
-use crate::{Branch, BranchKind, Bus, BusId, BusKind, Load, Network, Port};
+use crate::{Branch, BranchKind, Bus, BusId, BusKind, Gen, Load, Network, Port};
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum EditError {
@@ -14,6 +14,23 @@ pub enum EditError {
     SlackDelete,
     #[error("napětí nesedí: {0}")]
     VoltageMismatch(String),
+}
+
+/// Zkopírovaná podsíť (schránka): přípojnice, větve mezi nimi, jejich zátěže a zdroje.
+/// Indexy uzlů ve větvích, zátěžích a zdrojích jsou lokální (do `buses`).
+#[derive(Debug, Clone, Default)]
+pub struct Podsit {
+    pub buses: Vec<Bus>,
+    pub branches: Vec<Branch>,
+    pub loads: Vec<Load>,
+    pub gens: Vec<Gen>,
+}
+
+/// Volné jméno odvozené z `base` (bez koncových číslic) a čísla, které `taken` nezná.
+fn volne_jmeno(base: &str, fallback: &str, taken: impl Fn(&str) -> bool) -> String {
+    let p = base.trim_end_matches(|c: char| c.is_ascii_digit());
+    let p = if p.is_empty() { fallback } else { p };
+    (1..).map(|n| format!("{p}{n}")).find(|c| !taken(c)).unwrap()
 }
 
 /// Napětí `a` a `b` [kV] se shodují v toleranci 10 %.
@@ -171,6 +188,86 @@ impl Network {
         }
         self.loads.push(load);
         Ok(self.loads.len() - 1)
+    }
+
+    /// Smaže více uzlů najednou (bilanční uzel přeskočí). Vrací (počet smazaných, jména přeskočených).
+    pub fn remove_buses(&mut self, ids: &[BusId]) -> (usize, Vec<String>) {
+        let mut v: Vec<BusId> = ids.iter().copied().filter(|&i| i < self.buses.len()).collect();
+        v.sort_unstable();
+        v.dedup();
+        let (mut done, mut skipped) = (0, Vec::new());
+        for &i in v.iter().rev() {
+            match self.remove_bus(i) {
+                Ok(()) => done += 1,
+                Err(_) => skipped.push(self.buses[i].name.clone()),
+            }
+        }
+        (done, skipped)
+    }
+
+    /// Zkopíruje uzly `ids` + větve mezi nimi + jejich zátěže a zdroje.
+    pub fn copy_podsit(&self, ids: &[BusId]) -> Podsit {
+        let mut v: Vec<BusId> = ids.iter().copied().filter(|&i| i < self.buses.len()).collect();
+        v.sort_unstable();
+        v.dedup();
+        let local = |old: BusId| v.iter().position(|&x| x == old);
+        let mut s = Podsit { buses: v.iter().map(|&i| self.buses[i].clone()).collect(), ..Default::default() };
+        for b in &self.branches {
+            if let (Some(a), Some(c)) = (local(b.from), local(b.to)) {
+                let mut b = b.clone();
+                b.from = a;
+                b.to = c;
+                s.branches.push(b);
+            }
+        }
+        for l in &self.loads {
+            if let Some(a) = local(l.bus) {
+                s.loads.push(Load { bus: a, ..l.clone() });
+            }
+        }
+        for g in &self.gens {
+            if let Some(a) = local(g.bus) {
+                s.gens.push(Gen { bus: a, ..g.clone() });
+            }
+        }
+        s
+    }
+
+    /// Vloží podsíť posunutou o `offset` s unikátními jmény. Bilanční uzel se vloží jako PQ.
+    /// Vrací indexy nových uzlů.
+    pub fn paste_podsit(&mut self, s: &Podsit, offset: [f32; 2]) -> Vec<BusId> {
+        let base = self.buses.len();
+        for b in &s.buses {
+            let mut b = b.clone();
+            b.name = volne_jmeno(&b.name, "U", |c| self.buses.iter().any(|x| x.name == c));
+            b.pos = [b.pos[0] + offset[0], b.pos[1] + offset[1]];
+            if matches!(b.kind, BusKind::Slack { .. }) {
+                b.kind = BusKind::Pq;
+                b.sk_mva = None;
+                b.rx = None;
+            }
+            self.buses.push(b);
+        }
+        for br in &s.branches {
+            let mut b = br.clone();
+            b.name = volne_jmeno(&b.name, "K", |c| self.branches.iter().any(|x| x.name == c));
+            b.from += base;
+            b.to += base;
+            self.branches.push(b);
+        }
+        for l in &s.loads {
+            let mut l = l.clone();
+            l.name = volne_jmeno(&l.name, "Z", |c| self.loads.iter().any(|x| x.name == c));
+            l.bus += base;
+            self.loads.push(l);
+        }
+        for g in &s.gens {
+            let mut g = g.clone();
+            g.name = volne_jmeno(&g.name, "G", |c| self.gens.iter().any(|x| x.name == c));
+            g.bus += base;
+            self.gens.push(g);
+        }
+        (base..self.buses.len()).collect()
     }
 
     /// Volné jméno s prefixem: "U1", "U2", … (porovnává jména uzlů).
@@ -558,5 +655,41 @@ mod tests {
     fn ukazka_lint_empty() {
         let n = Network::from_ron(include_str!("../../../examples/ukazka.ron")).unwrap();
         assert_eq!(n.lint(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn kopie_a_vlozeni_podsite() {
+        let mut n = Network::new_empty("t", 22.0);
+        let a = n.add_bus("U1".into(), 22.0, [100.0, 0.0]);
+        let b = n.add_bus("U2".into(), 22.0, [200.0, 0.0]);
+        n.add_branch("K1".into(), 0, a, line()).unwrap();
+        n.add_branch("K2".into(), a, b, line()).unwrap();
+        n.add_load(Load { name: "Z1".into(), bus: b, p_mw: 1.0, ..Default::default() }).unwrap();
+        let s = n.copy_podsit(&[0, a, b]);
+        assert_eq!((s.buses.len(), s.branches.len(), s.loads.len()), (3, 2, 1));
+        let nove = n.paste_podsit(&s, [40.0, 40.0]);
+        assert_eq!(nove, vec![3, 4, 5]);
+        assert_eq!((n.buses.len(), n.branches.len(), n.loads.len()), (6, 4, 2));
+        assert!(matches!(n.buses[3].kind, BusKind::Pq));
+        assert_eq!(n.buses[4].name, "U3");
+        assert_eq!(n.buses[5].name, "U4");
+        assert_eq!(n.branches[2].name, "K3");
+        assert_eq!(n.loads[1].name, "Z2");
+        assert_eq!(n.loads[1].bus, 5);
+        assert_eq!(n.buses[4].pos, [140.0, 40.0]);
+        let jm: std::collections::HashSet<_> = n.buses.iter().map(|b| b.name.clone()).collect();
+        assert_eq!(jm.len(), 6);
+    }
+
+    #[test]
+    fn hromadne_mazani_preskoci_slack() {
+        let mut n = Network::new_empty("t", 22.0);
+        let a = n.add_bus("U1".into(), 22.0, [0.0, 0.0]);
+        let b = n.add_bus("U2".into(), 22.0, [0.0, 0.0]);
+        n.add_branch("K1".into(), a, b, line()).unwrap();
+        let (hotovo, pres) = n.remove_buses(&[0, a, b]);
+        assert_eq!(hotovo, 2);
+        assert_eq!(pres, vec!["Síť".to_string()]);
+        assert_eq!((n.buses.len(), n.branches.len()), (1, 0));
     }
 }
