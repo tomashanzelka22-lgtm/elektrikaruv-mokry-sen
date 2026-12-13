@@ -58,3 +58,16 @@ fn ulozeni_a_reload() {
     assert!(mk(Kategorie::Kabel, "Reload kabel").chyby().iter().any(|e| e.contains("existuje")));
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// Soubory bez podlistů se načtou na hlavní list; přiřazení listu přežije uložení.
+#[test]
+fn podlisty_v_souboru() {
+    let ron = include_str!("../../../examples/ukazka.ron");
+    let mut net = ems_model::Network::from_ron(ron).unwrap();
+    assert!(net.buses.iter().all(|b| b.list.is_empty()));
+    assert!(!net.to_ron().contains("list:"));
+    net.buses[1].list = "RS1".into();
+    let znovu = ems_model::Network::from_ron(&net.to_ron()).unwrap();
+    assert_eq!(znovu.buses[1].list, "RS1");
+    assert!(znovu.buses[0].list.is_empty());
+}

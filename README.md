@@ -57,13 +57,15 @@ cargo test --workspace
 - Testy: Ferranti proti analytice, shoda abc ↔ symetrický NR, 1f zátěž (I_N = I_L), posun Dyn11/Dyn1,
   Ik3 za trafem s KT, Ik3 = S''k/(√3·Un), Ik2 = √3/2·Ik3, smyčka L–N proti ručnímu výpočtu, kontrola jističe.
 
-Omezení fázového výpočtu: PV uzly zatím jako PQ, odbočky trafa = jmenovitý převod,
-hvězda zátěže v uzlu bez N se počítá jako trojúhelník (izolovaná soustava).
+PV uzly drží sousledné napětí (bez Q limitů). Odbočky trafa (bez regulace pod zatížením) platí v obou
+load flow; zkraty podle IEC 60909 počítají se jmenovitým převodem.
+
+Omezení fázového výpočtu: hvězda zátěže v uzlu bez N se počítá jako trojúhelník (izolovaná soustava).
 
 ## Plán
 
 1. Selektivita jističů a pojistek, skutečné časově-proudové charakteristiky výrobců, chrániče RCD
-2. PV uzly a odbočky trafa ve fázovém výpočtu, příspěvek motorů a zdrojů ke zkratu
+2. Příspěvek motorů a zdrojů ke zkratu
 3. Knihovna prvků (kabely, jističe, trafa) + kontroly ČSN 33 2000
 4. Editor: podlisty (rozvaděče), mapa tras, úprava PE v editoru, kopírování prvků
 5. Q limity zdrojů, řídké matice (`faer`) pro velké sítě

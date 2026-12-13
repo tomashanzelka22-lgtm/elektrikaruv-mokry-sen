@@ -185,7 +185,7 @@ mod tests {
     use ems_model::{Branch, BranchKind, Bus, BusKind, Load, ReactorParams, SwitchKind, SwitchParams};
 
     fn hv_bus(name: &str, kind: BusKind) -> Bus {
-        Bus { name: name.into(), v_nom_kv: 22.0, kind, pos: [0.0; 2], earth_ohm: None, bond_n_pe: false, sk_mva: None, rx: None, earthing: None }
+        Bus { list: String::new(), name: name.into(), v_nom_kv: 22.0, kind, pos: [0.0; 2], earth_ohm: None, bond_n_pe: false, sk_mva: None, rx: None, earthing: None }
     }
 
     fn hv_branch(name: &str, from: usize, to: usize, kind: BranchKind) -> Branch {

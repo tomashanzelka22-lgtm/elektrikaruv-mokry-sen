@@ -1,6 +1,7 @@
 //! Zkraty podle ČSN EN 60909-0 ve fázovém modelu (abc + N).
 //!
-//! Metoda ekvivalentního zdroje: síť je pasivní (zátěže a zdroje vynechány),
+//! Metoda ekvivalentního zdroje: síť je pasivní (zátěže a zdroje vynechány; asynchronní
+//! motory přispívají jen do maximálních proudů, generátory nemají impedanční data),
 //! v místě zkratu působí napětí c·Un/√3. Napájecí síť = impedance ZQ = c·Un²/S''k.
 //! Poruchu modelujeme vodivostí mezi uzly → funguje pro jakýkoli typ i zapojení.
 //!
@@ -12,8 +13,9 @@
 //! Zpětná cesta proudu (PE → spojka N–PE → PEN → trafo) vyplyne z řešení sítě.
 
 use crate::phase::{assemble, node, node_bases, Mods, N, NODES, PE, STRAY_PU, ZERO};
+use crate::selektivita::{vypinaci_cas, vzdalenost_od_zdroje};
 use crate::SolveError;
-use ems_model::{BranchKind, BusKind, EarthingSystem, Network};
+use ems_model::{BranchKind, BusKind, EarthingSystem, LineParams, Network, Protection};
 use nalgebra::{DMatrix, DVector, Dyn, LU};
 use num_complex::Complex64 as C64;
 
@@ -32,10 +34,11 @@ impl Default for ScOptions {
     }
 }
 
-/// Napěťové součinitele c podle tab. 1 ČSN EN 60909-0.
+/// Napěťové součinitele (cmax, cmin) podle tab. 1 ČSN EN 60909-0; NN pro toleranci ±10 %.
+/// https://www.digsilent.de/en/faq-reader-powerfactory/why-are-the-results-of-short-citcuit-calculation-depending-on-max-voltage-tolerance.html
 pub fn c_factors(un_kv: f64) -> (f64, f64) {
     if un_kv <= 1.0 {
-        (1.05, 0.95)
+        (1.10, 0.90)
     } else {
         (1.10, 1.00)
     }
@@ -71,12 +74,14 @@ pub struct ProtectionCheck {
     pub ik1_min_a: f64,
     /// Samočinné odpojení: Ik1 min ≥ Ia (ČSN 33 2000-4-41).
     pub disconnects: bool,
-    /// Vypínací schopnost: Icn ≥ Ik max na začátku větve.
+    /// Vypínací schopnost: Icn ≥ Ik max na napájecím konci větve.
     pub icn_ok: bool,
     /// Ochrana před přetížením: I2 ≤ 1,45·Iz (ČSN 33 2000-4-43), I2 = k·In.
     pub in_le_iz: Option<bool>,
     /// Kontrola proudového chrániče: RA·IΔn ≤ 50 V (TT), None = bez RCD / nehodnoceno.
     pub rcd_ok: Option<bool>,
+    /// Tepelná odolnost kabelu při zkratu I²t ≤ k²S², None = nehodnoceno (chybí data).
+    pub thermal_ok: Option<bool>,
     /// Česká poznámka k soustavě (TT/IT, RCD), jinak prázdná.
     pub note: String,
 }
@@ -87,6 +92,7 @@ impl ProtectionCheck {
             && self.icn_ok
             && self.in_le_iz.unwrap_or(true)
             && self.rcd_ok.unwrap_or(true)
+            && self.thermal_ok.unwrap_or(true)
     }
 }
 
@@ -94,6 +100,30 @@ impl ProtectionCheck {
 pub struct ScResult {
     pub buses: Vec<ScBusResult>,
     pub checks: Vec<ProtectionCheck>,
+}
+
+/// I²t ≤ k²S² pro dané zkratové proudy [A], čas = horní mez vypínací charakteristiky.
+/// Vrací (vyhovuje, popis prvního porušení); None = nehodnoceno.
+// shortcut: hodnotí jen 0,1–5 s. Pod 0,1 s je nutná propuštěná energie I²t od výrobce (doplnit
+// do Protection), nad 5 s adiabatický vzorec neplatí.
+fn thermal_check(line: &LineParams, prot: &Protection, currents_a: &[f64]) -> Option<(bool, String)> {
+    let limit = (line.k_zkrat? * line.s_mm2?).powi(2);
+    let mut evaluated = false;
+    for &i in currents_a {
+        let Some((_, t)) = vypinaci_cas(prot, i) else { continue };
+        if !(0.1..=5.0).contains(&t) {
+            continue;
+        }
+        evaluated = true;
+        if i * i * t > limit {
+            let text = format!(
+                "Zkratové oteplení kabelu: I²t = {:.0} A²s > k²S² = {limit:.0} A²s (I = {i:.0} A, t = {t:.2} s)",
+                i * i * t
+            );
+            return Some((false, text));
+        }
+    }
+    evaluated.then(|| (true, String::new()))
 }
 
 /// Faktorizovaná pasivní síť.
@@ -106,7 +136,7 @@ struct Passive {
     isolated: Vec<bool>,
 }
 
-fn passive(net: &Network, mods: &Mods) -> Passive {
+fn passive(net: &Network, mods: &Mods, motors: bool) -> Passive {
     let n = net.buses.len() * NODES;
     let vb = node_bases(net);
     let sb_ph = net.base_mva * 1e6 / 3.0;
@@ -116,6 +146,31 @@ fn passive(net: &Network, mods: &Mods) -> Passive {
     for i in 0..n {
         if active[i] {
             ypu[(i, i)] += C64::new(0.0, STRAY_PU);
+        }
+    }
+
+    // Asynchronní motory (IEC 60909-0): ZM = UrM / (√3·ILR), Z2 = Z1, Z0 = ∞ (zapojení do D).
+    if motors {
+        let dead = net.unenergized_buses();
+        for m in net.motory.iter().filter(|m| !dead.contains(&m.bus)) {
+            let z = m.un_kv * 1e3 / (3f64.sqrt() * m.ia_in * m.in_a());
+            if !(z.is_finite() && z > 0.0) {
+                continue; // neúplný štítek motoru nesmí rozbít celý výpočet
+            }
+            // shortcut: motory na měniči se počítají jako přímé (na straně bezpečnosti pro Icn).
+            // shortcut: VN bez počtu pólpárů bere R/X = 0,15 (< 1 MW na pólpár); NN R/X = 0,42.
+            let rx: f64 = if m.un_kv <= 1.0 { 0.42 } else { 0.15 };
+            let x = z / (1.0 + rx * rx).sqrt();
+            let y = 1.0 / C64::new(rx * x, x) * (vb[node(m.bus, 0)].powi(2) / sb_ph);
+            for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+                let (a, b) = (node(m.bus, a), node(m.bus, b));
+                if active[a] && active[b] {
+                    ypu[(a, a)] += y / 3.0;
+                    ypu[(b, b)] += y / 3.0;
+                    ypu[(a, b)] -= y / 3.0;
+                    ypu[(b, a)] -= y / 3.0;
+                }
+            }
         }
     }
 
@@ -284,24 +339,30 @@ pub fn solve_short_circuit(net: &Network, opt: ScOptions) -> Result<ScResult, So
         net,
         &Mods {
             drop_pos_shunt: true,
+            rated_ratio: true,
             trafo_kt: true,
             ..Mods::default()
         },
+        true,
     );
     let p_min = passive(
         net,
         &Mods {
             drop_pos_shunt: true,
+            rated_ratio: true,
             line_r_factor: 1.0 + 0.004 * (opt.theta_end_c - 20.0),
             ..Mods::default()
         },
+        false,
     );
     let p_nom = passive(
         net,
         &Mods {
             drop_pos_shunt: true,
+            rated_ratio: true,
             ..Mods::default()
         },
+        false,
     );
 
     let mut buses = Vec::with_capacity(net.buses.len());
@@ -344,6 +405,7 @@ pub fn solve_short_circuit(net: &Network, opt: ScOptions) -> Result<ScResult, So
         });
     }
 
+    let (dist, _) = vzdalenost_od_zdroje(net);
     let checks = net
         .branches
         .iter()
@@ -352,9 +414,10 @@ pub fn solve_short_circuit(net: &Network, opt: ScOptions) -> Result<ScResult, So
             let prot = br.protection?;
             let t_req = prot.required_t_s();
             let ia = prot.ia_a(t_req);
-            let ik1_min_a = buses[br.to].ik1_min_ka * 1e3;
-            let from = &buses[br.from];
-            let ik_max_from = from.ik3_max_ka.max(from.ik1_max_ka);
+            // Napájecí konec = blíž ke zdroji (vedení může být nakresleno od zátěže).
+            let (supply, far) = if dist[br.to] < dist[br.from] { (br.to, br.from) } else { (br.from, br.to) };
+            let ik1_min_a = buses[far].ik1_min_ka * 1e3;
+            let ik_max = buses[supply].ik3_max_ka.max(buses[supply].ik1_max_ka);
             let in_le_iz = match &br.kind {
                 BranchKind::Line(p) => p.i_max_a.map(|iz| prot.i2_factor() * prot.in_a <= 1.45 * iz),
                 BranchKind::Transformer(_) | BranchKind::Reactor(_) | BranchKind::Switch(_) => None,
@@ -363,9 +426,9 @@ pub fn solve_short_circuit(net: &Network, opt: ScOptions) -> Result<ScResult, So
             let mut rcd_ok = None;
             let mut note = String::new();
             let rcd_a = prot.rcd_ma.map(|ma| ma / 1e3);
-            match buses[br.to].earthing {
+            match buses[far].earthing {
                 Some(EarthingSystem::TT) => {
-                    let ra = ra_for(net, &p_nom, br.to);
+                    let ra = ra_for(net, &p_nom, far);
                     match rcd_a {
                         Some(i_dn) => {
                             let u = ra * i_dn;
@@ -380,7 +443,7 @@ pub fn solve_short_circuit(net: &Network, opt: ScOptions) -> Result<ScResult, So
                 }
                 Some(EarthingSystem::IT) => {
                     // První porucha: proud Id jen přes kapacity/impedance, nevypíná.
-                    let ra = ra_for(net, &p_nom, br.to);
+                    let ra = ra_for(net, &p_nom, far);
                     let id = ik1_min_a;
                     let u = ra * id;
                     disconnects = u <= 50.0;
@@ -398,15 +461,30 @@ pub fn solve_short_circuit(net: &Network, opt: ScOptions) -> Result<ScResult, So
                     }
                 }
             }
+            let thermal = match &br.kind {
+                BranchKind::Line(p) => thermal_check(
+                    p,
+                    &prot,
+                    &[ik_max * 1e3, buses[far].ik2_min_ka * 1e3, ik1_min_a],
+                ),
+                _ => None,
+            };
+            if let Some((false, text)) = &thermal {
+                if !note.is_empty() {
+                    note.push_str("; ");
+                }
+                note.push_str(text);
+            }
             Some(ProtectionCheck {
                 branch: k,
                 t_req_s: t_req,
                 ia_a: ia,
                 ik1_min_a,
                 disconnects,
-                icn_ok: prot.icn_ka >= ik_max_from,
+                icn_ok: prot.icn_ka >= ik_max,
                 in_le_iz,
                 rcd_ok,
+                thermal_ok: thermal.map(|t| t.0),
                 note,
             })
         })
@@ -422,6 +500,7 @@ mod tests {
 
     fn bus(name: &str, kv: f64, kind: BusKind, earth: Option<f64>) -> Bus {
         Bus {
+            list: String::new(),
             name: name.into(),
             v_nom_kv: kv,
             kind,
@@ -446,6 +525,7 @@ mod tests {
             uk_pct: 6.0,
             pk_kw: 6.5,
             vector_group: VectorGroup::Dyn11,
+            ..Default::default()
         }
     }
 
@@ -512,8 +592,8 @@ mod tests {
         let t = trafo();
         let zt = zt_ohm(1.0);
         let xt = zt.im / (t.uk_pct / 100.0 * 0.16 / t.s_mva) * t.uk_pct / 100.0;
-        let kt = 0.95 * 1.05 / (1.0 + 0.6 * xt);
-        let expected = 1.05 * 400.0 / (3f64.sqrt() * (zt * kt).norm()) / 1e3;
+        let kt = 0.95 * 1.10 / (1.0 + 0.6 * xt);
+        let expected = 1.10 * 400.0 / (3f64.sqrt() * (zt * kt).norm()) / 1e3;
         assert!(
             (r.buses[1].ik3_max_ka - expected).abs() / expected < 1e-5,
             "{} vs {expected}",
@@ -538,7 +618,7 @@ mod tests {
         let r = solve_short_circuit(&net(cable(len, rr, None)), ScOptions::default()).unwrap();
         let u0 = 400.0 / 3f64.sqrt();
         let zl = |f: f64| C64::new(rr * f, 0.08) * len;
-        let ik1 = 0.95 * u0 / (zt_ohm(1.0) + zl(1.24) * 2.0).norm();
+        let ik1 = 0.90 * u0 / (zt_ohm(1.0) + zl(1.24) * 2.0).norm();
         let zs = (zt_ohm(1.0) + zl(1.0) * 2.0).norm();
         let b = &r.buses[2];
         assert!(
@@ -786,5 +866,72 @@ mod tests {
             .checks[0];
         assert_eq!(c.rcd_ok, Some(true));
         assert!(c.disconnects);
+    }
+
+    /// Vedení nakreslené od zátěže ke zdroji dá stejné kontroly jako správně orientované.
+    #[test]
+    fn reversed_line_uses_topology() {
+        let b16 = Some(Protection { kind: ProtKind::Mcb(McbCurve::B), in_a: 16.0, icn_ka: 6.0, rcd_ma: None });
+        let fwd = solve_short_circuit(&net(cable(0.25, 7.41, b16)), ScOptions::default()).unwrap();
+        let mut k = cable(0.25, 7.41, b16);
+        (k.from, k.to) = (k.to, k.from);
+        let rev = solve_short_circuit(&net(k), ScOptions::default()).unwrap();
+        let (f, r) = (&fwd.checks[0], &rev.checks[0]);
+        assert!(!r.disconnects && !r.icn_ok, "{r:?}");
+        assert_eq!((f.ik1_min_a, f.icn_ok), (r.ik1_min_a, r.icn_ok));
+    }
+
+    /// Motor zvedne Ik3max (paralelní ZM k síti), minimální proudy nechá beze změny.
+    #[test]
+    fn motor_raises_max_only() {
+        let plain = net(cable(0.05, 1.15, None));
+        let mut with = plain.clone();
+        let m = Motor {
+            name: "M".into(),
+            bus: 2,
+            p_kw: 22.0,
+            un_kv: 0.4,
+            cos_phi: 0.85,
+            ucinnost: 0.93,
+            ia_in: 7.0,
+            cos_rozbeh: 0.3,
+            rozbeh: Default::default(),
+            znacka: None,
+        };
+        // Ruční výpočet: Ik3 = c·U0·|1/Zsítě + 1/ZM|, RM/XM = 0,42.
+        let zm_abs = 400.0 / (3f64.sqrt() * m.ia_in * m.in_a());
+        let zm = C64::new(0.42, 1.0) * (zm_abs / 0.42f64.hypot(1.0));
+        let xt = {
+            let t = trafo();
+            zt_ohm(1.0).im / (t.uk_pct / 100.0 * 0.16 / t.s_mva) * t.uk_pct / 100.0
+        };
+        let zn = zt_ohm(0.95 * 1.10 / (1.0 + 0.6 * xt)) + C64::new(1.15, 0.08) * 0.05;
+        let expected = 1.10 * 400.0 / 3f64.sqrt() * (zn.inv() + zm.inv()).norm() / 1e3;
+        with.motory.push(m);
+        let a = solve_short_circuit(&plain, ScOptions::default()).unwrap();
+        let b = solve_short_circuit(&with, ScOptions::default()).unwrap();
+        let (a, b) = (&a.buses[2], &b.buses[2]);
+        assert!(b.ik3_max_ka > a.ik3_max_ka);
+        assert!((b.ik3_max_ka - expected).abs() / expected < 1e-4, "{} vs {expected}", b.ik3_max_ka);
+        assert!(b.ip_ka > a.ip_ka && b.ik1_max_ka >= a.ik1_max_ka);
+        assert_eq!((a.ik1_min_ka, a.ik3_min_ka, a.zs_ohm), (b.ik1_min_ka, b.ik3_min_ka, b.zs_ohm));
+    }
+
+    /// Pojistka gG 63 A na 1,5 mm² PVC: pomalé vypnutí přehřeje kabel.
+    #[test]
+    fn cable_thermal_check() {
+        let check = |len: f64, s_mm2: Option<f64>| {
+            let mut k = cable(len, 12.1, Some(Protection::fuse_gg(63.0)));
+            if let BranchKind::Line(p) = &mut k.kind {
+                (p.s_mm2, p.k_zkrat) = (s_mm2, Some(115.0));
+            }
+            solve_short_circuit(&net(k), ScOptions::default()).unwrap().checks.remove(0)
+        };
+        // ~30 m: Ik min v řádu stovek A, t desetiny sekund až sekundy, k²S² = 29 756 A²s
+        let bad = check(0.03, Some(1.5));
+        assert_eq!(bad.thermal_ok, Some(false), "{bad:?}");
+        assert!(!bad.ok() && bad.note.contains("I²t"), "{}", bad.note);
+        assert_eq!(check(0.03, Some(50.0)).thermal_ok, Some(true));
+        assert_eq!(check(0.03, None).thermal_ok, None);
     }
 }

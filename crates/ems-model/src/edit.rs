@@ -1,6 +1,6 @@
 //! Editační operace nad sítí (přidání/odebrání prvků s přečíslováním, kontroly).
 
-use crate::{Branch, BranchKind, Bus, BusId, BusKind, Gen, Load, Network, Port};
+use crate::{Branch, BranchKind, Bus, BusId, BusKind, Gen, Load, Network, Port, TrafoParams};
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum EditError {
@@ -47,6 +47,7 @@ impl Network {
             base_mva: 100.0,
             f_hz: 50.0,
             buses: vec![Bus {
+                list: String::new(),
                 name: "Síť".to_string(),
                 v_nom_kv,
                 kind: BusKind::Slack {
@@ -71,6 +72,7 @@ impl Network {
     /// Přidá PQ uzel, vrátí jeho index.
     pub fn add_bus(&mut self, name: String, v_nom_kv: f64, pos: [f32; 2]) -> BusId {
         self.buses.push(Bus {
+            list: String::new(),
             name,
             v_nom_kv,
             kind: BusKind::Pq,
@@ -439,6 +441,45 @@ impl Network {
             }
         }
 
+        // Trafa paralelně: obě strany spojují stejné dva galvanické ostrovy (smyčka přes dvě trafa).
+        let trafa: Vec<(&Branch, &TrafoParams)> = self
+            .branches
+            .iter()
+            .filter(|b| valid(b) && b.in_service())
+            .filter_map(|b| match &b.kind {
+                BranchKind::Transformer(t) => Some((b, t)),
+                _ => None,
+            })
+            .collect();
+        let strany = |b: &Branch| (comp_gal[b.from], comp_gal[b.to]);
+        for (i, (a, ta)) in trafa.iter().enumerate() {
+            for (b, tb) in &trafa[i + 1..] {
+                if strany(a) != strany(b) {
+                    continue;
+                }
+                // podmínky paralelního chodu: hodinový úhel, převod, uk ±10 %, výkony max. 1:3
+                let mut vady = Vec::new();
+                if ta.vector_group != tb.vector_group {
+                    vady.push("různé skupiny spojení");
+                }
+                if !v_match(ta.u_hv_kv * ta.tap_ratio() / ta.u_lv_kv * 100.0, tb.u_hv_kv * tb.tap_ratio() / tb.u_lv_kv * 100.0) {
+                    vady.push("různé převody");
+                }
+                if (ta.uk_pct - tb.uk_pct).abs() > 0.1 * ta.uk_pct.min(tb.uk_pct) {
+                    vady.push("uk se liší o víc než 10 %");
+                }
+                if ta.s_mva.max(tb.s_mva) > 3.0 * ta.s_mva.min(tb.s_mva) {
+                    vady.push("poměr výkonů je větší než 1:3");
+                }
+                let verdikt = if vady.is_empty() {
+                    "ověř, že je to záměr (roste zkratový proud)".to_string()
+                } else {
+                    format!("nesmí: {}", vady.join(", "))
+                };
+                out.push(format!("Trafa '{}' a '{}' jsou paralelně (smyčka přes dvě trafa) – {verdikt}.", a.name, b.name));
+            }
+        }
+
         // Zátěže na ostrově.
         for l in &self.loads {
             if l.bus < n && !slack_comp.contains(&comp_all[l.bus]) {
@@ -478,7 +519,7 @@ impl Network {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{LineParams, TrafoParams};
+    use crate::LineParams;
 
     fn line() -> BranchKind {
         BranchKind::Line(LineParams {
@@ -700,6 +741,23 @@ mod tests {
                 .any(|s| s.contains(&format!("'{}' není připojen", n.buses[c].name))),
             "{w:?}"
         );
+    }
+
+    #[test]
+    fn lint_paralelni_trafa() {
+        let mut n = Network::new_empty("t", 22.0);
+        let lv = n.add_bus("L".into(), 0.4, [0.0, 0.0]);
+        let lv2 = n.add_bus("L2".into(), 0.4, [0.0, 0.0]);
+        n.add_branch("T1".into(), 0, lv, trafo(22.0, 0.4)).unwrap();
+        let k = n.add_branch("T2".into(), 0, lv2, trafo(22.0, 0.4)).unwrap();
+        assert!(!n.lint().iter().any(|s| s.contains("paralelně")));
+        // kabel mezi NN stranami uzavře smyčku
+        n.add_branch("K1".into(), lv, lv2, line()).unwrap();
+        assert!(n.lint().iter().any(|s| s.contains("paralelně") && s.contains("záměr")), "{:?}", n.lint());
+        if let BranchKind::Transformer(t) = &mut n.branches[k].kind {
+            t.s_mva = 0.1;
+        }
+        assert!(n.lint().iter().any(|s| s.contains("nesmí") && s.contains("1:3")), "{:?}", n.lint());
     }
 
     #[test]

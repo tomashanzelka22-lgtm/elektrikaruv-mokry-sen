@@ -53,6 +53,9 @@ pub struct PodkladNastaveni {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Bus {
     pub name: String,
+    /// Podlist (rozvaděč), na kterém se uzel kreslí; prázdné = hlavní. Jen zobrazení.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub list: String,
     /// Jmenovité napětí uzlu (sdružené) [kV].
     pub v_nom_kv: f64,
     pub kind: BusKind,
@@ -399,6 +402,12 @@ pub struct LineParams {
     /// Venkovní vedení (jinak kabel). Jen pro značku ve schématu.
     #[serde(default)]
     pub overhead: bool,
+    /// Průřez fázového vodiče [mm²] pro tepelnou kontrolu zkratu (None = neznámý).
+    #[serde(default)]
+    pub s_mm2: Option<f64>,
+    /// Součinitel k [A·√s/mm²] podle materiálu a izolace (None = neznámý).
+    #[serde(default)]
+    pub k_zkrat: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
@@ -428,7 +437,7 @@ impl VectorGroup {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TrafoParams {
     pub s_mva: f64,
     pub u_hv_kv: f64,
@@ -439,6 +448,39 @@ pub struct TrafoParams {
     pub pk_kw: f64,
     #[serde(default)]
     pub vector_group: VectorGroup,
+    /// Poloha odbočky (přepínač bez zatížení, na VN vinutí). 0 = jmenovitá.
+    /// Kladná přidává závity na VN, tedy snižuje napětí NN.
+    #[serde(default)]
+    pub tap_pos: i32,
+    /// Krok odbočky [%].
+    #[serde(default = "default_tap_step")]
+    pub tap_step_pct: f64,
+}
+
+fn default_tap_step() -> f64 {
+    2.5
+}
+
+impl Default for TrafoParams {
+    fn default() -> Self {
+        Self {
+            s_mva: 0.0,
+            u_hv_kv: 0.0,
+            u_lv_kv: 0.0,
+            uk_pct: 0.0,
+            pk_kw: 0.0,
+            vector_group: Default::default(),
+            tap_pos: 0,
+            tap_step_pct: default_tap_step(),
+        }
+    }
+}
+
+impl TrafoParams {
+    /// Násobek jmenovitého převodu VN/NN podle odbočky.
+    pub fn tap_ratio(&self) -> f64 {
+        1.0 + self.tap_pos as f64 * self.tap_step_pct / 100.0
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -643,7 +685,7 @@ pub struct PiPu {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ModelError {
-    #[error("větev '{0}' odkazuje na neexistující uzel")]
+    #[error("prvek '{0}' odkazuje na neexistující uzel")]
     BadBus(String),
     #[error("síť musí mít právě jeden bilanční uzel, má {0}")]
     SlackCount(usize),
@@ -666,6 +708,12 @@ impl Network {
         let n = self.buses.len();
         if let Some(m) = self.motory.iter().find(|m| m.bus >= n) {
             return Err(ModelError::BadBus(m.name.clone()));
+        }
+        if let Some(l) = self.loads.iter().find(|l| l.bus >= n) {
+            return Err(ModelError::BadBus(l.name.clone()));
+        }
+        if let Some(g) = self.gens.iter().find(|g| g.bus >= n) {
+            return Err(ModelError::BadBus(g.name.clone()));
         }
         for br in &self.branches {
             if br.from >= n || br.to >= n {
@@ -893,5 +941,16 @@ mod tests {
         assert_eq!(back.branches[0].znacka, Some(z.clone()));
         assert_eq!(back.loads.last().unwrap().znacka, Some(z.clone()));
         assert_eq!(back.gens.last().unwrap().znacka, Some(z));
+    }
+
+    #[test]
+    fn neexistujici_uzel_u_zateze_a_zdroje_neprojde() {
+        let ok = Network::from_ron(include_str!("../../../examples/ukazka.ron")).unwrap();
+        let mut net = ok.clone();
+        net.loads[0].bus = 999;
+        assert!(matches!(net.validate(), Err(ModelError::BadBus(_))));
+        let mut net = ok.clone();
+        net.gens.push(Gen { name: "g".into(), bus: 999, p_mw: 0.1, znacka: None, profil: Profil::Konstantni });
+        assert!(matches!(net.validate(), Err(ModelError::BadBus(_))));
     }
 }

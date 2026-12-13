@@ -96,11 +96,10 @@ pub fn vypinaci_cas(p: &Protection, i_a: f64) -> Option<(f64, f64)> {
     }
 }
 
-/// Větve s ochranou od dané větve (včetně) směrem k bilančnímu uzlu, od nejbližší k zdroji.
-/// Vypnuté spínače se ignorují.
-pub fn cesta_k_napajeni(net: &Network, vetev: usize) -> Vec<usize> {
+/// BFS od bilančních uzlů po zapnutých větvích: (vzdálenost uzlu, rodičovská větev).
+/// Nedosažitelný uzel má vzdálenost `usize::MAX`.
+pub fn vzdalenost_od_zdroje(net: &Network) -> (Vec<usize>, Vec<Option<usize>>) {
     let n = net.buses.len();
-    // Vzdálenost od bilančních uzlů a rodičovská větev (BFS po větvích).
     let mut dist = vec![usize::MAX; n];
     let mut rodic: Vec<Option<usize>> = vec![None; n];
     let mut fronta = std::collections::VecDeque::new();
@@ -126,6 +125,14 @@ pub fn cesta_k_napajeni(net: &Network, vetev: usize) -> Vec<usize> {
             }
         }
     }
+    (dist, rodic)
+}
+
+/// Větve s ochranou od dané větve (včetně) směrem k bilančnímu uzlu, od nejbližší k zdroji.
+/// Vypnuté spínače se ignorují.
+pub fn cesta_k_napajeni(net: &Network, vetev: usize) -> Vec<usize> {
+    let n = net.buses.len();
+    let (dist, rodic) = vzdalenost_od_zdroje(net);
     let Some(br) = net.branches.get(vetev) else { return vec![] };
     let mut vysl = Vec::new();
     if br.protection.is_some() {

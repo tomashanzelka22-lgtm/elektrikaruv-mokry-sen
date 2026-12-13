@@ -2,6 +2,7 @@
 
 use ems_model::library::TrafoType;
 use ems_model::{BranchKind, LoadConn, Network, Ph, Port};
+use crate::view::GRID;
 
 /// Hodnoty IΔn proudových chráničů [mA].
 pub const RCD_MA: [f64; 5] = [10.0, 30.0, 100.0, 300.0, 500.0];
@@ -142,9 +143,95 @@ pub fn attach_point(center: [f32; 2], port: Option<Port>, half_w: f32) -> [f32; 
     }
 }
 
+/// Nejbližší volné místo pro novou přípojnici vpravo od `p` (`half_w` = půl šířky přípojnice).
+// shortcut: šířka přípojnice je v px obrazovky, při zoomu < 1 se mohou sousední vizuálně dotýkat.
+pub fn free_spot(net: &Network, mut p: [f32; 2], half_w: f32, list: &str) -> [f32; 2] {
+    let dx = 2.0 * (half_w + GRID); // vejdou se i porty
+    for _ in 0..=net.buses.len() {
+        if !net.buses.iter().any(|b| b.list == list && (b.pos[0] - p[0]).abs() < dx && (b.pos[1] - p[1]).abs() < 2.0 * GRID) {
+            break;
+        }
+        p[0] += dx;
+    }
+    p
+}
+
+/// Názvy podlistů (bez hlavního): z přípojnic a z dosud prázdných, seřazené.
+pub fn listy(net: &Network, prazdne: &[String]) -> Vec<String> {
+    let v: std::collections::BTreeSet<&String> = net.buses.iter().map(|b| &b.list).chain(prazdne).filter(|l| !l.is_empty()).collect();
+    v.into_iter().cloned().collect()
+}
+
+pub fn nazev_listu(l: &str) -> &str {
+    if l.is_empty() {
+        "Hlavní"
+    } else {
+        l
+    }
+}
+
+/// Boční posun větve `k` mezi ostatními větvemi stejné dvojice přípojnic, v násobcích rozestupu
+/// (0 = jediná). Znaménko platí pro normálu ve směru nižší → vyšší index přípojnice.
+pub fn parallel_offset(net: &Network, k: usize) -> f32 {
+    let pair = |i: usize| {
+        let b = &net.branches[i];
+        (b.from.min(b.to), b.from.max(b.to))
+    };
+    let same: Vec<usize> = (0..net.branches.len()).filter(|&i| pair(i) == pair(k)).collect();
+    let idx = same.iter().position(|&i| i == k).unwrap_or(0);
+    idx as f32 - (same.len() - 1) as f32 / 2.0
+}
+
+/// Jmenovité napětí přípojnice podle jmenovitého napětí prvku (kabel 0,6/1 kV → 0,4 kV, 24 kV → 22 kV).
+pub fn bus_un(rated_kv: f64) -> f64 {
+    match rated_kv {
+        x if x <= 1.0 && (x - 0.69).abs() > 0.01 => 0.4,
+        x if x == 12.0 => 10.0,
+        x if x == 24.0 => 22.0,
+        x if x == 36.0 => 35.0,
+        x if x == 123.0 => 110.0,
+        x if x == 420.0 => 400.0,
+        x => x,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn free_spot_and_parallel() {
+        let mut net = Network::new_empty("t", 0.4);
+        let a = net.add_bus("A".into(), 0.4, [400.0, 0.0]);
+        let p = free_spot(&net, [400.0, 0.0], 50.0, "");
+        assert_eq!(free_spot(&net, [400.0, 0.0], 50.0, "RS1"), [400.0, 0.0]);
+        assert_eq!(p, [540.0, 0.0]);
+        let b = net.add_bus("B".into(), 0.4, p);
+        assert_eq!(free_spot(&net, [400.0, 0.0], 50.0, ""), [680.0, 0.0]);
+        assert_eq!(free_spot(&net, [400.0, 120.0], 50.0, ""), [400.0, 120.0]);
+        let line = || BranchKind::Line(Default::default());
+        let k1 = net.add_branch("K1".into(), a, b, line()).unwrap();
+        assert_eq!(parallel_offset(&net, k1), 0.0);
+        let k2 = net.add_branch("K2".into(), b, a, line()).unwrap();
+        assert_eq!((parallel_offset(&net, k1), parallel_offset(&net, k2)), (-0.5, 0.5));
+    }
+
+    #[test]
+    fn sheet_names() {
+        let mut net = Network::new_empty("t", 0.4);
+        let a = net.add_bus("A".into(), 0.4, [0.0, 0.0]);
+        net.buses[a].list = "RS2".into();
+        assert_eq!(listy(&net, &["RS1".into(), "RS2".into()]), ["RS1", "RS2"]);
+        net.remove_bus(a).unwrap();
+        assert!(listy(&net, &[]).is_empty());
+    }
+
+    #[test]
+    fn rated_to_bus_voltage() {
+        for (r, u) in [(1.0, 0.4), (0.6, 0.4), (0.23, 0.4), (0.4, 0.4), (0.69, 0.69), (24.0, 22.0), (22.0, 22.0), (6.3, 6.3), (110.0, 110.0)] {
+            assert_eq!(bus_un(r), u);
+        }
+    }
 
     #[test]
     fn phase_cycles() {

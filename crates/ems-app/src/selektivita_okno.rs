@@ -1,8 +1,8 @@
 //! Okno „Selektivita“: graf t–I (log-log) pásem ochran na cestě k napájení a verdikt dvojic.
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Vec2};
-use ems_model::Network;
-use ems_solver::selektivita::{cesta_k_napajeni, selektivni, vypinaci_cas};
+use ems_model::{Branch, Network};
+use ems_solver::selektivita::{cesta_k_napajeni, selektivni, vypinaci_cas, vzdalenost_od_zdroje};
 use ems_solver::ScResult;
 
 const I_MIN: f64 = 1.0;
@@ -24,6 +24,11 @@ fn fmt_i(i: f64) -> String {
 
 fn fmt_t(t: f64) -> String {
     if t < 1.0 { format!("{t:.2} s").replace('.', ",") } else { format!("{t} s") }
+}
+
+/// (napájecí, vzdálený) konec větve; stejné pravidlo jako ve výpočtu zkratů.
+fn konce(dist: &[usize], br: &Branch) -> (usize, usize) {
+    if dist[br.to] < dist[br.from] { (br.to, br.from) } else { (br.from, br.to) }
 }
 
 /// Zobrazí okno pro větev `*vetev`. Zavřením se nastaví na None.
@@ -88,6 +93,7 @@ pub fn okno(ctx: &egui::Context, vetev: &mut Option<usize>, net: &Network, sc: O
             p.add(Shape::line(horni, Stroke::new(1.5_f32, barva)));
             p.add(Shape::line(dolni, Stroke::new(1.5_f32, barva)));
         }
+        let (dist, _) = vzdalenost_od_zdroje(net);
         if let Some(sc) = sc {
             let svisla = |i_a: f64, popis: String, barva: Color32| {
                 if i_a.is_finite() && i_a >= I_MIN {
@@ -96,10 +102,10 @@ pub fn okno(ctx: &egui::Context, vetev: &mut Option<usize>, net: &Network, sc: O
                     p.text(Pos2::new(x + 3.0, pl.top() + 2.0), Align2::LEFT_TOP, popis, FontId::proportional(11.0), barva);
                 }
             };
-            if let Some(r) = sc.buses.get(br.from) {
+            if let Some(r) = sc.buses.get(konce(&dist, br).0) {
                 svisla(r.ik3_max_ka * 1e3, format!("Ik3max {:.2} kA", r.ik3_max_ka), Color32::from_rgb(255, 90, 90));
             }
-            if let Some(r) = sc.buses.get(br.to) {
+            if let Some(r) = sc.buses.get(konce(&dist, br).1) {
                 svisla(r.ik1_min_ka * 1e3, format!("Ik1min {:.3} kA", r.ik1_min_ka), Color32::from_rgb(90, 200, 255));
             }
         }
@@ -120,7 +126,7 @@ pub fn okno(ctx: &egui::Context, vetev: &mut Option<usize>, net: &Network, sc: O
         for w in cesta.windows(2) {
             let (pod_b, nad_b) = (&net.branches[w[0]], &net.branches[w[1]]);
             let (Some(pod), Some(nad)) = (pod_b.protection, nad_b.protection) else { continue };
-            let (ik, zdroj) = match sc.and_then(|s| s.buses.get(pod_b.from)) {
+            let (ik, zdroj) = match sc.and_then(|s| s.buses.get(konce(&dist, pod_b).0)) {
                 Some(r) if r.ik3_max_ka > 0.0 => (r.ik3_max_ka * 1e3, "Ik3max"),
                 _ => (1.0e4, "10 kA (zkraty nespočítány)"),
             };
@@ -138,5 +144,26 @@ pub fn okno(ctx: &egui::Context, vetev: &mut Option<usize>, net: &Network, sc: O
     });
     if !otevreno {
         *vetev = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn napajeci_konec_podle_topologie() {
+        let br = Branch {
+            name: "K".into(),
+            from: 1,
+            to: 0,
+            kind: ems_model::BranchKind::Line(Default::default()),
+            protection: None,
+            from_port: None,
+            to_port: None,
+            znacka: None,
+        };
+        assert_eq!(konce(&[0, 1], &br), (0, 1));
+        assert_eq!(konce(&[1, 0], &br), (1, 0));
     }
 }

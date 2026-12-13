@@ -172,8 +172,9 @@ fn build_result(net: &Network, ybus: &DMatrix<C64>, v: &DVector<C64>, iterations
             let pi = net.pi_pu(br);
             let ys = C64::new(1.0, 0.0) / pi.z;
             let (vf, vt) = (v[br.from], v[br.to]);
-            let i_f = (vf - vt) * ys + vf * pi.y_half;
-            let i_t = (vt - vf) * ys + vt * pi.y_half;
+            let a = crate::tap(br);
+            let i_f = ((vf / a - vt) * ys + vf / a * pi.y_half) / a;
+            let i_t = (vt - vf / a) * ys + vt * pi.y_half;
             let s_f = vf * i_f.conj() * base;
             let s_t = vt * i_t.conj() * base;
             let i_from_a = i_f.norm() * net.i_base_a(br.from);
@@ -218,7 +219,7 @@ mod tests {
     use ems_model::*;
 
     fn bus(name: &str, kv: f64, kind: BusKind) -> Bus {
-        Bus { name: name.into(), v_nom_kv: kv, kind, pos: [0.0, 0.0], earth_ohm: None, bond_n_pe: false, sk_mva: None, rx: None, earthing: None }
+        Bus { list: String::new(), name: name.into(), v_nom_kv: kv, kind, pos: [0.0, 0.0], earth_ohm: None, bond_n_pe: false, sk_mva: None, rx: None, earthing: None }
     }
 
     /// Vedení 400 kV, 1000 km, naprázdno. Analyticky: U2 = U1 / cosh(γl) (Ferrantiho jev).

@@ -52,6 +52,10 @@ pub struct CableType {
     pub zdroj: &'static str,
     /// Hodnoty ověřené v katalogu výrobce.
     pub overeno: bool,
+    /// Průřez fáze [mm²]; None u ručně zadaných položek.
+    pub s_mm2: Option<f64>,
+    /// Součinitel k pro I²t ≤ k²S²; None = neznámá izolace.
+    pub k_zkrat: Option<f64>,
 }
 
 impl CableType {
@@ -73,6 +77,8 @@ impl CableType {
             neutral: self.has_neutral.then_some(cond),
             pe: self.has_pe.then_some(cond),
             overhead: matches!(self.group, "NN venkovní" | "VN venkovní" | "VVN 110 kV" | "ZVN 400 kV"),
+            s_mm2: self.s_mm2,
+            k_zkrat: self.k_zkrat,
         }
     }
 }
@@ -280,6 +286,15 @@ fn expand(r: &Rada, out: &mut Vec<CableType>, warn: &mut Vec<String>) {
     let vyrobce = leak(r.vyrobce.clone());
     let rada = leak(r.rada.clone());
     let mat = if r.material == Material::Cu { "Cu" } else { "Al" };
+    // k podle IEC 60364-5-54 / BS 7671 (S ≤ 300 mm²): PVC 70 °C 115/76, XLPE 90 °C 143/94 (Cu/Al).
+    // https://mycableengineering.com/the-adiabatic-equation/
+    let k_zkrat = match (r.konstrukce, r.material) {
+        (Konstrukce::NnPvc, Material::Cu) => Some(115.0),
+        (Konstrukce::NnPvc, Material::Al) => Some(76.0),
+        (Konstrukce::NnXlpe | Konstrukce::Vn20Xlpe, Material::Cu) => Some(143.0),
+        (Konstrukce::NnXlpe | Konstrukce::Vn20Xlpe, Material::Al) => Some(94.0),
+        (Konstrukce::NnSvazek, _) => None,
+    };
     let group = match r.konstrukce {
         Konstrukce::NnPvc | Konstrukce::NnXlpe => if r.material == Material::Cu { "NN Cu kabel" } else { "NN Al kabel" },
         Konstrukce::NnSvazek => "NN venkovní",
@@ -314,6 +329,8 @@ fn expand(r: &Rada, out: &mut Vec<CableType>, warn: &mut Vec<String>) {
                     u_nom_kv: 22.0,
                     zdroj,
                     overeno: r.overeno,
+                    s_mm2: Some(s),
+                    k_zkrat,
                 }
             } else {
                 let Some(iz) = iz_nn(r.konstrukce, r.material, s) else {
@@ -344,6 +361,8 @@ fn expand(r: &Rada, out: &mut Vec<CableType>, warn: &mut Vec<String>) {
                     u_nom_kv: 0.4,
                     zdroj,
                     overeno: r.overeno,
+                    s_mm2: Some(s),
+                    k_zkrat,
                 }
             };
             out.push(c);
@@ -374,6 +393,8 @@ fn add_file(k: &mut Knihovna, label: &str, text: &str) {
             u_nom_kv: c.un_kv,
             zdroj: leak(c.zdroj),
             overeno: c.overeno,
+            s_mm2: None,
+            k_zkrat: None,
         });
     }
     for r in &f.rady {

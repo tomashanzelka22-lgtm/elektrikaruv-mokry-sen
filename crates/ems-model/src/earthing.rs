@@ -382,6 +382,7 @@ mod tests {
 
     fn bus(name: &str, kv: f64, kind: BusKind) -> Bus {
         Bus {
+            list: String::new(),
             name: name.into(),
             v_nom_kv: kv,
             kind,
@@ -439,6 +440,7 @@ mod tests {
                     uk_pct: 6.0,
                     pk_kw: 6.5,
                     vector_group: VectorGroup::Dyn11,
+                    ..Default::default()
                 }),
                 protection: None,
             },

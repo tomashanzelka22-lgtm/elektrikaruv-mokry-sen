@@ -12,6 +12,7 @@ mod logic;
 mod multiline;
 mod selektivita_okno;
 mod simulace_okno;
+mod soubor;
 mod symbols;
 mod tools;
 mod view;
@@ -71,6 +72,10 @@ enum Act {
     Place(Tool, [f32; 2], Option<usize>),
     RemoveBus(usize),
     RemoveBranch(usize),
+    /// Puštění položky knihovny na plátno: (položka, poloha ve světě, přípojnice pod kurzorem).
+    Drop(Pick, [f32; 2], Option<usize>),
+    /// Ochrana z knihovny puštěná na větev.
+    Protect(usize, Protection),
 }
 
 struct App {
@@ -81,6 +86,12 @@ struct App {
     view: View,
     status: String,
     selected: Option<Sel>,
+    /// Zobrazený podlist ("" = hlavní). Jen pohled, do souboru se neukládá.
+    list: String,
+    /// Podlisty založené tlačítkem, které ještě nemusí mít žádnou přípojnici.
+    prazdne_listy: Vec<String>,
+    /// Rozepsané nové jméno aktuálního podlistu.
+    prejmenovani: Option<String>,
     /// Multivýběr přípojnic (Shift + klik / obdélník).
     multisel: std::collections::BTreeSet<usize>,
     /// Schránka v aplikaci (kopie podsítě).
@@ -141,16 +152,34 @@ struct App {
     earth_sys: EarthingSystem,
     earth_params: EarthingParams,
     earth_changes: Vec<String>,
+    /// Soubor, ze kterého síť je (None = nová nebo nepovedené načtení).
+    soubor: Option<String>,
+    /// Síť v posledním uloženém/načteném stavu.
+    cisto: String,
+    ceka: Option<soubor::Akce>,
+    /// Uživatel potvrdil zavření bez uložení.
+    koncim: bool,
 }
 
 impl App {
     fn load(path: String) -> Self {
-        let (net, status) = match read_net(&path) {
-            Ok(n) => (n, format!("Načteno: {path}")),
-            Err(e) => (empty_net(), format!("Chyba: {e}")),
+        let (net, status, otevreny) = match read_net(&path) {
+            Ok(n) => (n, format!("Načteno: {path}"), Some(path.clone())),
+            Err(e) => (empty_net(), format!("Chyba: {e}"), None),
         };
+        let mut varovani = Vec::new();
+        if otevreny.is_none() {
+            varovani.push(status.clone());
+        }
+        if let Some(z) = soubor::upozorneni(&path) {
+            varovani.push(z);
+        }
         let podklad = podklad_ui::Stav::z_projektu(&net);
-        Self {
+        let mut app = Self {
+            soubor: otevreny,
+            cisto: net.to_ron(),
+            ceka: None,
+            koncim: false,
             path,
             net,
             podklad,
@@ -159,6 +188,9 @@ impl App {
             view: View::None,
             status,
             selected: None,
+            list: String::new(),
+            prazdne_listy: Vec::new(),
+            prejmenovani: None,
             multisel: Default::default(),
             clip: None,
             rubber: None,
@@ -198,20 +230,28 @@ impl App {
             earth_sys: EarthingSystem::TnS,
             earth_params: EarthingParams::default(),
             earth_changes: Vec::new(),
-        }
+        };
+        app.varuj(varovani);
+        app
     }
 
     fn open(&mut self) {
         match read_net(&self.path) {
             Ok(n) => {
                 self.net = n;
+                self.soubor = Some(self.path.clone());
+                self.cisto = self.net.to_ron();
                 self.podklad = podklad_ui::Stav::z_projektu(&self.net);
                 self.history.clear();
-                self.selected = None;
+                self.reset_listy();
                 self.invalidate();
                 self.status = format!("Načteno: {}", self.path);
+                self.varuj(soubor::upozorneni(&self.path).into_iter().collect());
             }
-            Err(e) => self.status = format!("Chyba: {e}"),
+            Err(e) => {
+                self.status = format!("Chyba: {e}");
+                self.varuj(vec![self.status.clone()]);
+            }
         }
     }
 
@@ -219,8 +259,10 @@ impl App {
         let n = Network::new_empty("Nová síť", 22.0);
         self.history.push(self.net.clone());
         self.net = n;
+        self.soubor = None;
+        self.cisto = self.net.to_ron();
         self.path = "nova_sit.ron".into();
-        self.selected = None;
+        self.reset_listy();
         self.invalidate();
         self.status = "Nová síť.".into();
     }
@@ -257,7 +299,7 @@ impl App {
         }
         let mut open = true;
         let mut close = false;
-        egui::Window::new("⚠ Upozornění výpočtu")
+        egui::Window::new("⚠ Upozornění")
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
@@ -313,27 +355,239 @@ impl App {
         self.status = "Změněno, spočítej znovu.".into();
     }
 
-    fn save(&mut self) {
-        self.status = match std::fs::write(&self.path, self.net.to_ron()) {
-            Ok(()) => format!("Uloženo: {}", self.path),
-            Err(e) => format!("Chyba uložení: {e}"),
-        };
+    /// Stavový řádek se snadno přehlédne, důležité zprávy proto jdou do okna.
+    fn varuj(&mut self, zpravy: Vec<String>) {
+        if !zpravy.is_empty() {
+            self.show_lf_warnings = true;
+            self.lf_warnings = zpravy;
+        }
     }
 
-    /// Zruší výběr, který po změně sítě už neexistuje.
+    fn neulozeno(&self) -> bool {
+        self.net.to_ron() != self.cisto
+    }
+
+    fn save(&mut self) {
+        if soubor::prepise_cizi(&self.path, self.soubor.as_deref()) {
+            self.ceka = Some(soubor::Akce::Prepsat);
+        } else {
+            self.save_to(self.path.clone());
+        }
+    }
+
+    fn save_to(&mut self, cesta: String) -> bool {
+        let ron = self.net.to_ron();
+        match soubor::zapis(&cesta, &ron) {
+            Ok(()) => {
+                self.status = format!("Uloženo: {cesta}");
+                self.cisto = ron;
+                self.soubor = Some(cesta);
+                true
+            }
+            Err(e) => {
+                self.status = format!("Chyba uložení: {e}");
+                self.varuj(vec![self.status.clone()]);
+                false
+            }
+        }
+    }
+
+    /// Provede akci hned, nebo se nejdřív zeptá na neuložené změny.
+    fn chci(&mut self, akce: soubor::Akce) {
+        if self.neulozeno() {
+            self.ceka = Some(akce);
+        } else {
+            self.proved(akce);
+        }
+    }
+
+    fn proved(&mut self, akce: soubor::Akce) {
+        match akce {
+            soubor::Akce::Novy => self.new_network(),
+            soubor::Akce::Otevrit => self.open(),
+            soubor::Akce::Prepsat => {
+                self.save_to(self.path.clone());
+            }
+            // zavírá se v potvrzeni(), kde je k dispozici egui context
+            soubor::Akce::Zavrit => {}
+        }
+    }
+
+    fn potvrzeni(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.koncim && self.neulozeno() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.ceka = Some(soubor::Akce::Zavrit);
+        }
+        let Some(akce) = self.ceka else { return };
+        match soubor::dialog(ctx, akce, &self.path, self.soubor.is_some()) {
+            soubor::Volba::Nic => return,
+            soubor::Volba::Zrusit => {
+                // „Procházet…“ už přepsalo pole cesty, vrátit na otevřený soubor
+                if let (soubor::Akce::Otevrit, Some(s)) = (akce, &self.soubor) {
+                    self.path = s.clone();
+                }
+                self.ceka = None;
+                return;
+            }
+            soubor::Volba::Ulozit => {
+                let Some(cesta) = self.soubor.clone() else { return };
+                if !self.save_to(cesta) {
+                    self.ceka = None;
+                    return;
+                }
+            }
+            soubor::Volba::Pokracovat => {}
+        }
+        self.ceka = None;
+        if akce == soubor::Akce::Zavrit {
+            self.koncim = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else {
+            self.proved(akce);
+        }
+    }
+
+    fn reset_listy(&mut self) {
+        self.list.clear();
+        self.prazdne_listy.clear();
+        self.prejmenovani = None;
+        self.selected = None;
+        self.multisel.clear();
+    }
+
+    /// Je přípojnice na zobrazeném podlistu? Vícepólové schéma ukazuje vše.
+    fn viditelna(&self, i: usize) -> bool {
+        self.net.buses.get(i).is_some_and(|b| self.multi || b.list == self.list)
+    }
+
+    /// Zruší výběr, který po změně sítě už neexistuje nebo není na zobrazeném podlistu.
     fn fix_selection(&mut self) {
+        if !self.list.is_empty() && !logic::listy(&self.net, &self.prazdne_listy).contains(&self.list) {
+            self.list.clear();
+        }
         let ok = match self.selected {
-            Some(Sel::Bus(i)) => i < self.net.buses.len(),
-            Some(Sel::Branch(k)) => k < self.net.branches.len(),
+            Some(Sel::Bus(i)) => self.viditelna(i),
+            // větev na jiný list je vidět jako odbočka, stačí jeden konec
+            Some(Sel::Branch(k)) => self.net.branches.get(k).is_some_and(|b| self.viditelna(b.from) || self.viditelna(b.to)),
             None => true,
         };
         if !ok {
             self.selected = None;
         }
-        let nb = self.net.buses.len();
-        self.multisel.retain(|&i| i < nb);
-        if self.selected_load.is_some_and(|l| l >= self.net.loads.len()) {
+        let mut multisel = std::mem::take(&mut self.multisel);
+        multisel.retain(|&i| self.viditelna(i));
+        self.multisel = multisel;
+        if self.selected_load.is_some_and(|l| !self.net.loads.get(l).is_some_and(|z| self.viditelna(z.bus))) {
             self.selected_load = None;
+        }
+    }
+
+    fn prepni_list(&mut self, list: String) {
+        self.list = list;
+        self.prejmenovani = None;
+        self.link_from = None;
+        self.rubber = None;
+        self.fix_selection();
+    }
+
+    fn novy_list(&mut self) {
+        let existuje = logic::listy(&self.net, &self.prazdne_listy);
+        let nazev = (1..).map(|n| format!("List {n}")).find(|c| !existuje.contains(c)).expect("nekonečný iterátor");
+        self.prazdne_listy.push(nazev.clone());
+        self.prepni_list(nazev);
+    }
+
+    fn prejmenuj_list(&mut self, nazev: &str) {
+        let nazev = nazev.trim().to_string();
+        let stary = self.list.clone();
+        if stary.is_empty() || nazev == stary {
+            return;
+        }
+        if nazev.is_empty() || nazev == logic::nazev_listu("") || logic::listy(&self.net, &self.prazdne_listy).contains(&nazev) {
+            self.status = format!("Název listu „{nazev}“ je prázdný nebo obsazený.");
+            return;
+        }
+        self.prazdne_listy.retain(|l| *l != stary);
+        if self.net.buses.iter().any(|b| b.list == stary) {
+            self.edit(|n| {
+                n.buses.iter_mut().filter(|b| b.list == stary).for_each(|b| b.list = nazev.clone());
+                Ok::<(), EditError>(())
+            });
+        } else {
+            self.prazdne_listy.push(nazev.clone());
+        }
+        self.list = nazev;
+    }
+
+    fn presun_na_list(&mut self, ids: &[usize], list: String) {
+        let ok = self.edit(|n| {
+            ids.iter().for_each(|&i| n.buses[i].list = list.clone());
+            Ok::<(), EditError>(())
+        });
+        if ok.is_some() {
+            self.status = format!("Přesunuto na list {}: {}", logic::nazev_listu(&list), ids.len());
+            self.fix_selection();
+        }
+    }
+
+    /// Nabídka přesunu vybraných přípojnic na jiný list (jen když nějaký je).
+    fn presun_combo(&mut self, ui: &mut egui::Ui, ids: &[usize]) {
+        let mut listy = logic::listy(&self.net, &self.prazdne_listy);
+        if listy.is_empty() {
+            return;
+        }
+        listy.insert(0, String::new());
+        // list přípojnice, ne pohledu: ve vícepólovém schématu se můžou lišit
+        let Some(akt) = ids.first().and_then(|&i| self.net.buses.get(i)).map(|b| b.list.clone()) else { return };
+        let mut cil = None;
+        ui.horizontal(|ui| {
+            ui.label("Přesunout na list");
+            egui::ComboBox::from_id_salt("presun_list").selected_text(logic::nazev_listu(&akt)).show_ui(ui, |ui| {
+                for l in listy {
+                    if ui.selectable_label(l == akt, logic::nazev_listu(&l)).clicked() && l != akt {
+                        cil = Some(l);
+                    }
+                }
+            });
+        });
+        if let Some(l) = cil {
+            self.presun_na_list(ids, l);
+        }
+    }
+
+    /// Záložky listů nad plátnem.
+    fn listy_radek(&mut self, ui: &mut egui::Ui) {
+        let mut cil = None;
+        let mut novy = false;
+        let mut potvrdit = None;
+        ui.horizontal_wrapped(|ui| {
+            for l in std::iter::once(String::new()).chain(logic::listy(&self.net, &self.prazdne_listy)) {
+                if ui.selectable_label(l == self.list, logic::nazev_listu(&l)).clicked() && l != self.list {
+                    cil = Some(l);
+                }
+            }
+            novy = ui.button("+ list").clicked();
+            if let Some(mut text) = self.prejmenovani.take() {
+                let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(140.0));
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if ui.button("OK").clicked() || enter {
+                    potvrdit = Some(text);
+                } else if !ui.button("Zrušit").clicked() {
+                    self.prejmenovani = Some(text);
+                }
+            } else if !self.list.is_empty() && ui.button("Přejmenovat").clicked() {
+                self.prejmenovani = Some(self.list.clone());
+            }
+        });
+        ui.separator();
+        if let Some(t) = potvrdit {
+            self.prejmenuj_list(&t);
+        }
+        if let Some(l) = cil {
+            self.prepni_list(l);
+        }
+        if novy {
+            self.novy_list();
         }
     }
 
@@ -358,6 +612,7 @@ impl App {
         self.multi = multi;
         self.link_from = None;
         self.selected_load = None;
+        self.fix_selection();
         if multi {
             self.tool = Tool::Select;
             self.status = "Vícepólové schéma: jen prohlížení a výběr, úpravy v jednopólovém. Dvojklik na 1f zátěž = další fáze.".into();
@@ -474,7 +729,13 @@ impl App {
             return;
         };
         let off = [2.0 * view::GRID; 2];
-        if let Some(ids) = self.edit(|n| Ok(n.paste_podsit(&c, off))) {
+        let list = self.list.clone();
+        let vlozit = |n: &mut Network| {
+            let ids = n.paste_podsit(&c, off);
+            ids.iter().for_each(|&i| n.buses[i].list = list.clone());
+            Ok::<_, EditError>(ids)
+        };
+        if let Some(ids) = self.edit(vlozit) {
             self.status = format!("Vloženo přípojnic: {}.", ids.len());
             self.multisel = ids.into_iter().collect();
             self.selected = None;
@@ -509,6 +770,8 @@ impl App {
                 self.zarovnat_multi(false);
             }
         });
+        let ids = self.vybrane_prip();
+        self.presun_combo(ui, &ids);
         ui.label("Tah kterékoli vybrané přípojnice posune všechny. Delete = smazat, Ctrl/Cmd+C / V = kopírovat / vložit, Esc = zrušit výběr.");
     }
 
@@ -556,7 +819,7 @@ impl App {
         }
         if !multi {
             if all {
-                self.multisel = (0..self.net.buses.len()).collect();
+                self.multisel = (0..self.net.buses.len()).filter(|&i| self.viditelna(i)).collect();
                 self.selected = None;
                 self.status = format!("Vybráno přípojnic: {}", self.multisel.len());
             }
@@ -597,31 +860,143 @@ impl App {
 
     /// Vloží prvek nástrojem `tool` na polohu `pos` (svět), případně připojený k přípojnici `on`.
     /// Chybějící přípojnice vzniknou automaticky; vše je jeden krok zpět.
+    /// Vybere položku knihovny (klik v seznamu i přetažení).
+    fn choose(&mut self, p: Pick) {
+        self.status = format!("Vybráno: {}", library_picker::describe(p));
+        match p {
+            Pick::Cable(c) => self.cable = Some(c),
+            Pick::Trafo(t) => self.trafo = Some(t),
+            Pick::Reactor(t) => {
+                self.reactor = Some(t);
+                self.vlastni_s = None;
+            }
+            Pick::Vlastni(t) => {
+                match t.chovani {
+                    Chovani::Seriovy => {
+                        self.vlastni_s = Some(t);
+                        self.tool = Tool::Reactor;
+                        self.status = format!("Vybráno: {} – tahem spoj dvě přípojnice", library_picker::describe(p));
+                    }
+                    Chovani::Zatez => {
+                        self.vlastni_z = Some(t);
+                        self.motor = None;
+                        self.tool = Tool::Load;
+                        self.status = format!("Vybráno: {} – klikni na přípojnici", library_picker::describe(p));
+                    }
+                    Chovani::Zdroj => {
+                        self.vlastni_z = Some(t);
+                        self.tool = Tool::Gen;
+                        self.status = format!("Vybráno: {} – klikni na přípojnici", library_picker::describe(p));
+                    }
+                }
+            }
+            Pick::Switch(t) => self.switch = Some(t),
+            Pick::Ochrana(t) => {
+                self.ochrana = Some(t);
+                self.status = format!("Vybráno: {} – použij v panelu větve", library_picker::describe(p));
+            }
+            Pick::Zdroj(t) => {
+                self.zdroj = Some(t);
+                self.vlastni_z = None;
+                self.tool = Tool::Gen;
+                self.status = format!("Vybráno: {} – klikni na přípojnici", library_picker::describe(p));
+            }
+            Pick::Motor(t) => {
+                self.motor = Some(t);
+                self.kompenzace = None;
+                self.vlastni_z = None;
+                self.tool = Tool::Load;
+                self.status = format!("Vybráno: {} – klikni na přípojnici", library_picker::describe(p));
+            }
+            Pick::Kompenzace(t) => {
+                self.kompenzace = Some(t);
+                self.motor = None;
+                self.vlastni_z = None;
+                self.tool = Tool::Load;
+                self.status = format!("Vybráno: {} – klikni na přípojnici", library_picker::describe(p));
+            }
+        }
+    }
+
+    /// Položka knihovny puštěná na plátno.
+    fn drop_pick(&mut self, p: Pick, pos: [f32; 2], on: Option<usize>) {
+        let tool = match p {
+            Pick::Cable(_) => Tool::Line,
+            Pick::Trafo(t) => {
+                if let Some(i) = on {
+                    let un = self.net.buses[i].v_nom_kv;
+                    if logic::trafo_for_bus(un, Some(t)).is_none_or(|(x, _)| x.name != t.name) {
+                        self.varuj(vec![format!("Trafo {} nepasuje na přípojnici {un} kV.", t.name)]);
+                        return;
+                    }
+                }
+                Tool::Trafo
+            }
+            Pick::Reactor(_) => Tool::Reactor,
+            Pick::Switch(_) => Tool::Switch,
+            Pick::Zdroj(_) => Tool::Gen,
+            Pick::Motor(_) | Pick::Kompenzace(_) => Tool::Load,
+            Pick::Vlastni(v) => match v.chovani {
+                Chovani::Seriovy => Tool::Reactor,
+                Chovani::Zatez => Tool::Load,
+                Chovani::Zdroj => Tool::Gen,
+            },
+            Pick::Ochrana(_) => {
+                self.varuj(vec!["Jistič nebo pojistku pusť na kolečko uprostřed vedení.".into()]);
+                return;
+            }
+        };
+        // nová přípojnice v prázdnu dostane napětí prvku, ne to z lišty
+        let rated = match p {
+            Pick::Cable(c) => Some(c.u_nom_kv),
+            Pick::Reactor(t) => Some(t.params.un_kv),
+            Pick::Switch(t) => Some(t.params.un_kv),
+            Pick::Motor(t) => Some(t.un_kv),
+            Pick::Kompenzace(t) => Some(t.un_kv),
+            Pick::Vlastni(v) => Some(v.hodnoty.un_kv),
+            Pick::Trafo(_) | Pick::Zdroj(_) | Pick::Ochrana(_) => None,
+        };
+        self.choose(p);
+        self.tool = tool;
+        let lista = self.new_un_kv;
+        if let Some(kv) = rated.filter(|kv| *kv > 0.0) {
+            self.new_un_kv = logic::bus_un(kv);
+        }
+        self.act_place(tool, pos, on);
+        self.new_un_kv = lista;
+    }
+
     fn act_place(&mut self, tool: Tool, pos: [f32; 2], on: Option<usize>) {
         const DY: f32 = 120.0;
         let un_new = self.new_un_kv;
+        let list = self.list.clone();
         let below = |p: [f32; 2], dy: f32| view::snap_pos([p[0], p[1] + dy]);
         match tool {
             Tool::Bus => self.act_add_bus(pos),
-            Tool::Line => {
-                let (kind, base, note) = self.branch_spec(None);
+            Tool::Line | Tool::Reactor | Tool::Switch => {
+                let un = on.map_or(un_new, |i| self.net.buses[i].v_nom_kv);
+                let (kind, base, note) = if tool == Tool::Line { self.branch_spec(None) } else { self.special_spec(tool, un) };
+                let znacka = if tool == Tool::Reactor { self.vlastni_s.and_then(|v| v.znacka.clone()) } else { None };
                 let name = tools::unique_name(&base, |n| self.net.branches.iter().any(|b| b.name == n));
                 let res = self.edit(|n| {
                     let (a, start) = match on {
                         Some(i) => (i, n.buses[i].pos),
                         None => {
                             let nm = n.unique_bus_name("U");
-                            (n.add_bus(nm, un_new, pos), pos)
+                            let i = add_bus_free(n, nm, un_new, pos, &list);
+                            (i, n.buses[i].pos)
                         }
                     };
                     let un = n.buses[a].v_nom_kv;
                     let nm = n.unique_bus_name("U");
-                    let b = n.add_bus(nm, un, below(start, DY));
-                    add_branch_ported(n, name, a, b, kind, Port::Right, Port::Right).map(|_| b)
+                    let b = add_bus_free(n, nm, un, below(start, DY), &list);
+                    let k = add_branch_ported(n, name, a, b, kind, Port::Right, Port::Right)?;
+                    n.branches[k].znacka = znacka;
+                    Ok(b)
                 });
                 if let Some(b) = res {
                     self.selected = Some(Sel::Bus(b));
-                    self.status = format!("Přidáno vedení{note}");
+                    self.status = format!("Přidána větev{note}");
                 }
             }
             Tool::Trafo => {
@@ -643,13 +1018,14 @@ impl App {
                         Some(i) => (i, n.buses[i].pos),
                         None => {
                             let nm = n.unique_bus_name("U");
-                            (n.add_bus(nm, uh, pos), pos)
+                            let i = add_bus_free(n, nm, uh, pos, &list);
+                            (i, n.buses[i].pos)
                         }
                     };
                     // druhá strana: pod přípojnicí (NN) nebo nad ní (VN)
                     let (un2, dy) = if hv_on { (ul, DY) } else { (uh, -DY) };
                     let nm = n.unique_bus_name("U");
-                    let b = n.add_bus(nm, un2, below(start, dy));
+                    let b = add_bus_free(n, nm, un2, below(start, dy), &list);
                     add_branch_ported(n, name, a, b, kind, Port::Right, Port::Right).map(|_| b)
                 });
                 if let Some(b) = res {
@@ -665,7 +1041,7 @@ impl App {
                         let un = self.new_un_kv;
                         // přípojnice + prvek jako jeden krok
                         let before = self.net.clone();
-                        let i = self.net.add_bus(nm, un, pos);
+                        let i = add_bus_free(&mut self.net, nm, un, pos, &self.list);
                         self.history.push(before);
                         self.add_on_bus(tool, i, false);
                         self.invalidate();
@@ -674,7 +1050,7 @@ impl App {
                 };
                 self.add_on_bus(tool, bus, true);
             }
-            Tool::Select | Tool::Delete | Tool::Reactor | Tool::Switch => {}
+            Tool::Select | Tool::Delete => {}
         }
     }
 
@@ -723,7 +1099,8 @@ impl App {
         let name = self.net.unique_bus_name("U");
         let un = self.new_un_kv;
         let label = name.clone();
-        if let Some(id) = self.edit(|n| Ok::<_, EditError>(n.add_bus(name, un, pos))) {
+        let list = self.list.clone();
+        if let Some(id) = self.edit(|n| Ok::<_, EditError>(add_bus_free(n, name, un, pos, &list))) {
             self.selected = Some(Sel::Bus(id));
             self.status = format!("Přidána přípojnice {label} ({un} kV)");
         }
@@ -871,8 +1248,10 @@ impl App {
         let (kind, base, note) = self.branch_spec(None);
         let name = tools::unique_name(&base, |n| self.net.branches.iter().any(|b| b.name == n));
         let label = bus_name.clone();
+        let list = self.list.clone();
         let res = self.edit(|n| {
-            let j = n.add_bus(bus_name, un, pos);
+            let j = add_bus_free(n, bus_name, un, pos, &list);
+            let pos = n.buses[j].pos;
             // nová přípojnice se připojí portem natočeným ke zdroji
             let tp = logic::nearest_port(pos[0], n.buses[from].pos[0]);
             match add_branch_ported(n, name, from, j, kind, fp, tp) {
@@ -944,6 +1323,12 @@ impl App {
             Act::Place(t, p, on) => self.act_place(t, p, on),
             Act::RemoveBus(i) => self.act_remove_bus(i),
             Act::RemoveBranch(k) => self.act_remove_branch(k),
+            Act::Drop(p, pos, on) => self.drop_pick(p, pos, on),
+            Act::Protect(k, pr) => {
+                if self.edit(|n| Ok::<_, EditError>(n.branches[k].protection = Some(pr))).is_some() {
+                    self.selected = Some(Sel::Branch(k));
+                }
+            }
         }
         self.fix_selection();
     }
@@ -962,6 +1347,8 @@ fn empty_net() -> Network {
 const BUS_HALF_W: f32 = 50.0;
 const PORT_R: f32 = 5.0;
 const PORT_HIT_R: f32 = 9.0;
+/// Rozestup paralelních větví [px při zoomu 1].
+const PARALLEL_GAP: f32 = 44.0;
 const HINT_PORT: &str = "Táhni z uzlu na jinou přípojnici (nebo do prázdna = nová přípojnice)";
 const HINT_BODY: &str = "Táhni = posun přípojnice";
 const GREEN: Color32 = Color32::from_rgb(70, 180, 100);
@@ -1038,8 +1425,18 @@ const CONNS: [LoadConn; 8] = [
 ];
 
 impl eframe::App for App {
+    // Cmd+Q na macOS obchází close_requested, proto se práce odloží do zálohy.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if !self.koncim && self.neulozeno() {
+            let _ = soubor::zapis(&soubor::zaloha(&self.path), &self.net.to_ron());
+        }
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.handle_keys(ctx);
+        self.potvrzeni(ctx);
+        if self.ceka.is_none() {
+            self.handle_keys(ctx);
+        }
         if !ctx.input(|i| i.pointer.any_down()) && !ctx.wants_keyboard_input() {
             self.edit_open = false;
         }
@@ -1064,17 +1461,30 @@ impl eframe::App for App {
         }
 
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Soubor:");
                 ui.add(egui::TextEdit::singleline(&mut self.path).desired_width(240.0));
                 if ui.button("Nový").clicked() {
-                    self.new_network();
+                    self.chci(soubor::Akce::Novy);
                 }
                 if ui.button("Otevřít").clicked() {
-                    self.open();
+                    self.chci(soubor::Akce::Otevrit);
+                }
+                if ui.button("Procházet…").clicked() {
+                    if let Some(p) = soubor::vyber_soubor(&self.path, false) {
+                        self.path = p;
+                        self.chci(soubor::Akce::Otevrit);
+                    }
                 }
                 if ui.button("Uložit").clicked() {
                     self.save();
+                }
+                if ui.button("Uložit jako…").clicked() {
+                    // přepsání potvrzuje už systémový dialog
+                    if let Some(p) = soubor::vyber_soubor(&self.path, true) {
+                        self.path = p.clone();
+                        self.save_to(p);
+                    }
                 }
                 if ui.button("PDF protokol").clicked() {
                     let cesta = export::cesta_s_priponou(&self.path, "pdf");
@@ -1139,9 +1549,12 @@ impl eframe::App for App {
                 if self.sc.is_some() && ui.selectable_label(self.view == View::ShortCircuit, "zobrazit zkraty").clicked() {
                     self.view = View::ShortCircuit;
                 }
-                ui.separator();
-                ui.label(&self.status);
             });
+        });
+
+        // před bočními panely, aby byl přes celou šířku
+        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+            ui.add(egui::Label::new(&self.status).truncate());
         });
 
         egui::SidePanel::left("tools").default_width(260.0).show(ctx, |ui| self.tools_panel(ui));
@@ -1191,7 +1604,14 @@ impl eframe::App for App {
             });
         });
 
-        egui::CentralPanel::default().show(ctx, |ui| self.canvas(ui));
+        egui::CentralPanel::default().show(ctx, |ui| {
+            // po smazání / undo může zobrazený list zaniknout
+            self.fix_selection();
+            if !self.multi {
+                self.listy_radek(ui);
+            }
+            self.canvas(ui)
+        });
     }
 }
 
@@ -1293,60 +1713,7 @@ impl App {
         };
         egui::ScrollArea::vertical().show(ui, |ui| {
             if let Some(p) = library_picker::picker(ui, &mut self.picker, current) {
-                self.status = format!("Vybráno: {}", library_picker::describe(p));
-                match p {
-                    Pick::Cable(c) => self.cable = Some(c),
-                    Pick::Trafo(t) => self.trafo = Some(t),
-                    Pick::Reactor(t) => {
-                        self.reactor = Some(t);
-                        self.vlastni_s = None;
-                    }
-                    Pick::Vlastni(t) => {
-                        match t.chovani {
-                            Chovani::Seriovy => {
-                                self.vlastni_s = Some(t);
-                                self.tool = Tool::Reactor;
-                                self.status = format!("Vybráno: {} – tahem spoj dvě přípojnice", library_picker::describe(p));
-                            }
-                            Chovani::Zatez => {
-                                self.vlastni_z = Some(t);
-                                self.motor = None;
-                                self.tool = Tool::Load;
-                                self.status = format!("Vybráno: {} – klikni na přípojnici", library_picker::describe(p));
-                            }
-                            Chovani::Zdroj => {
-                                self.vlastni_z = Some(t);
-                                self.tool = Tool::Gen;
-                                self.status = format!("Vybráno: {} – klikni na přípojnici", library_picker::describe(p));
-                            }
-                        }
-                    }
-                    Pick::Switch(t) => self.switch = Some(t),
-                    Pick::Ochrana(t) => {
-                        self.ochrana = Some(t);
-                        self.status = format!("Vybráno: {} – použij v panelu větve", library_picker::describe(p));
-                    }
-                    Pick::Zdroj(t) => {
-                        self.zdroj = Some(t);
-                        self.vlastni_z = None;
-                        self.tool = Tool::Gen;
-                        self.status = format!("Vybráno: {} – klikni na přípojnici", library_picker::describe(p));
-                    }
-                    Pick::Motor(t) => {
-                        self.motor = Some(t);
-                        self.kompenzace = None;
-                        self.vlastni_z = None;
-                        self.tool = Tool::Load;
-                        self.status = format!("Vybráno: {} – klikni na přípojnici", library_picker::describe(p));
-                    }
-                    Pick::Kompenzace(t) => {
-                        self.kompenzace = Some(t);
-                        self.motor = None;
-                        self.vlastni_z = None;
-                        self.tool = Tool::Load;
-                        self.status = format!("Vybráno: {} – klikni na přípojnici", library_picker::describe(p));
-                    }
-                }
+                self.choose(p);
             }
         });
     }
@@ -1436,6 +1803,7 @@ impl App {
 
     fn bus_panel(&mut self, ui: &mut egui::Ui, i: usize) {
         ui.heading("Uzel");
+        self.presun_combo(ui, &[i]);
         let before = self.net.clone();
         let mut changed = false;
         let bus = &mut self.net.buses[i];
@@ -1468,9 +1836,15 @@ impl App {
                 }
             });
         } else {
-            ui.label(match bus.kind {
-                BusKind::Pv { .. } => "Typ: zdroj (PV), ve fázovém výpočtu jako PQ",
-                _ => "Typ: zátěžový uzel (PQ)",
+            ui.horizontal(|ui| {
+                let mut pv = matches!(bus.kind, BusKind::Pv { .. });
+                if ui.checkbox(&mut pv, "Regulace napětí (PV)").changed() {
+                    bus.kind = if pv { BusKind::Pv { v_pu: 1.0 } } else { BusKind::Pq };
+                    changed = true;
+                }
+                if let BusKind::Pv { v_pu } = &mut bus.kind {
+                    changed |= ui.add(egui::DragValue::new(v_pu).speed(0.001).range(0.8..=1.2).suffix(" p.u.")).changed();
+                }
             });
         }
 
@@ -1851,6 +2225,11 @@ impl App {
                         changed |= ui.selectable_value(&mut t.vector_group, vg, format!("{vg:?}")).changed();
                     }
                 });
+                ui.horizontal(|ui| {
+                    ui.label("Odbočka").on_hover_text("Přepínač bez zatížení na VN. Kladná poloha snižuje napětí NN.");
+                    changed |= ui.add(egui::DragValue::new(&mut t.tap_pos).speed(0.05).range(-8..=8)).changed();
+                    changed |= ui.add(egui::DragValue::new(&mut t.tap_step_pct).speed(0.05).range(0.0..=5.0).prefix("krok ").suffix(" %")).changed();
+                });
             }
         }
 
@@ -2070,7 +2449,8 @@ impl App {
                 let (a, b) = self.rubber.take().unwrap();
                 let (o, z) = (canvas_rect.min.to_vec2() + self.pan, self.zoom);
                 let pos: Vec<[f32; 2]> = self.net.buses.iter().map(|b| b.pos).collect();
-                let hit = vyber::v_obdelniku(&pos, view::screen_to_world(a, o, z), view::screen_to_world(b, o, z));
+                let mut hit = vyber::v_obdelniku(&pos, view::screen_to_world(a, o, z), view::screen_to_world(b, o, z));
+                hit.retain(|&i| self.viditelna(i));
                 self.multisel.extend(hit);
                 self.selected = None;
                 self.selected_load = None;
@@ -2158,9 +2538,44 @@ impl App {
 
         // větve
         let mut new_sel = None;
+        // počet odboček na jiný list u každé přípojnice (aby se nekryly)
+        let mut odbocky = vec![0.0_f32; self.net.buses.len()];
+        let mut skok = None;
         for (k, br) in self.net.branches.iter().enumerate() {
-            let a = attach(self.net.buses[br.from].pos, br.from_port);
-            let b = attach(self.net.buses[br.to].pos, br.to_port);
+            let (vf, vt) = (self.viditelna(br.from), self.viditelna(br.to));
+            if !vf && !vt {
+                continue;
+            }
+            let mut port_a = attach(self.net.buses[br.from].pos, br.from_port);
+            let mut port_b = attach(self.net.buses[br.to].pos, br.to_port);
+            // druhý konec na jiném listu: místo něj krátká odbočka od místní přípojnice
+            let mut jinam = None;
+            if vf != vt {
+                let (zde, tam, port) = if vf { (br.from, br.to, br.from_port) } else { (br.to, br.from, br.to_port) };
+                let side = port.map_or(1.0, logic::port_side);
+                let dolu = if self.net.buses[tam].pos[1] >= self.net.buses[zde].pos[1] { 1.0 } else { -1.0 };
+                let start = if vf { port_a } else { port_b };
+                let konec = start + Vec2::new(side * (30.0 + 70.0 * odbocky[zde]), dolu * 80.0) * scale;
+                odbocky[zde] += 1.0;
+                if vf {
+                    port_b = konec;
+                } else {
+                    port_a = konec;
+                }
+                jinam = Some((tam, konec, dolu));
+            }
+            // paralelní větve: odsunout do stran, k portům vedou krátké šikmé přívody
+            let par = if jinam.is_some() { 0.0 } else { logic::parallel_offset(&self.net, k) };
+            let (mut a, mut b, mut out) = (port_a, port_b, Vec2::ZERO);
+            if par != 0.0 {
+                let d = (port_b - port_a).normalized();
+                let flip = if br.from > br.to { -1.0 } else { 1.0 };
+                let off = Vec2::new(-d.y, d.x) * (flip * par * PARALLEL_GAP * scale);
+                let stub = d * (12.0 * scale).min((port_b - port_a).length() * 0.2);
+                a = port_a + stub + off;
+                b = port_b - stub + off;
+                out = off.normalized();
+            }
             let res = lf.and_then(|r| r.branches.get(k));
             let check = sc.and_then(|r| r.checks.iter().find(|c| c.branch == k));
             let col = match (res, check) {
@@ -2170,6 +2585,10 @@ impl App {
                 _ => GRAY,
             };
             let sty = symbols::Sty { stroke: Stroke::new(2.5_f32, col), bg, scale };
+            if par != 0.0 {
+                painter.line_segment([port_a, a], sty.stroke);
+                painter.line_segment([b, port_b], sty.stroke);
+            }
             let len = (b - a).length();
             let dir = if len > 0.1 { (b - a) / len } else { Vec2::Y };
             let mid = a + (b - a) * 0.5;
@@ -2213,6 +2632,12 @@ impl App {
                 }
             }
             let hit = ui.interact(Rect::from_center_size(mid, Vec2::splat(22.0)), ui.id().with(("br", k)), Sense::click());
+            if matches!(hit.dnd_hover_payload::<Pick>().as_deref(), Some(Pick::Ochrana(_))) {
+                painter.circle_stroke(mid, 11.0, Stroke::new(2.0_f32, GREEN));
+                if let Some(Pick::Ochrana(o)) = hit.dnd_release_payload::<Pick>().as_deref() {
+                    act = Some(Act::Protect(k, o.protection));
+                }
+            }
             if hit.clicked() {
                 if self.tool == Tool::Delete {
                     act = Some(Act::RemoveBranch(k));
@@ -2235,23 +2660,42 @@ impl App {
                     symbols::rcd(&painter, at + dir * (18.0 * scale), dir, &psty);
                     label = format!("{label} + RCD {ma:.0} mA");
                 }
-                painter.text(at + normal * 0.9, Align2::CENTER_CENTER, label, small.clone(), box_col);
+                let (p, al) = side_label(at, normal * 0.9, out, 0.0);
+                painter.text(p, al, label, small.clone(), box_col);
             }
-            painter.text(mid + normal, Align2::CENTER_CENTER, name, small.clone(), text_col);
+            let (p, al) = side_label(mid, normal, out, 0.0);
+            painter.text(p, al, name, small.clone(), text_col);
+            if let Some((tam, konec, dolu)) = jinam {
+                let cil = &self.net.buses[tam];
+                let al = if dolu > 0.0 { Align2::CENTER_TOP } else { Align2::CENTER_BOTTOM };
+                let text = format!("→ {} / {}", logic::nazev_listu(&cil.list), cil.name);
+                let r = painter.text(konec + Vec2::new(0.0, 4.0 * dolu), al, text, font.clone(), BLUE);
+                let hit = ui.interact(r.expand(3.0), ui.id().with(("skok", k)), Sense::click());
+                if hit.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    skok = Some(tam);
+                }
+            }
             if let Some(r) = res {
                 let pct = r.loading_pct.map(|p| format!(" | {p:.0} %")).unwrap_or_default();
                 let n = r.neutral_a().filter(|x| *x > 0.05).map(|x| format!(" | N {x:.1} A")).unwrap_or_default();
-                painter.text(mid - normal, Align2::CENTER_CENTER, format!("max {:.1} A{n}{pct}", r.max_phase_a()), small.clone(), col);
+                let (p, al) = side_label(mid, -normal, out, 1.0);
+                painter.text(p, al, format!("max {:.1} A{n}{pct}", r.max_phase_a()), small.clone(), col);
             }
             if let Some(c) = check {
                 let t = if c.disconnects { "vypne".to_string() } else { format!("NEVYPNE {:.0} < {:.0} A", c.ik1_min_a, c.ia_a) };
-                painter.text(mid - normal, Align2::CENTER_CENTER, t, small.clone(), ok_color(c.ok()));
+                let (p, al) = side_label(mid, -normal, out, 1.0);
+                painter.text(p, al, t, small.clone(), ok_color(c.ok()));
             }
         }
 
         // uzly
-        let bus_rects: Vec<Rect> =
-            self.net.buses.iter().map(|b| Rect::from_center_size(to_screen(b.pos), Vec2::new(2.0 * BUS_HALF_W, 8.0))).collect();
+        // skryté přípojnice mají prázdný obdélník, takže je target_at netrefí
+        let bus_rects: Vec<Rect> = (0..self.net.buses.len())
+            .map(|i| match self.viditelna(i) {
+                true => Rect::from_center_size(to_screen(self.net.buses[i].pos), Vec2::new(2.0 * BUS_HALF_W, 8.0)),
+                false => Rect::NOTHING,
+            })
+            .collect();
         // přípojnice pod kurzorem: tělo (+6 px) nebo některý z jejích portů
         let target_at = |p: Pos2| -> Option<usize> {
             bus_rects.iter().position(|b| {
@@ -2273,6 +2717,9 @@ impl App {
         };
         let mut hover_hint: Option<&'static str> = None;
         for i in 0..self.net.buses.len() {
+            if !self.viditelna(i) {
+                continue;
+            }
             let rect = bus_rects[i];
             let r = ui.interact(rect.expand(6.0), ui.id().with(("bus", i)), Sense::click_and_drag());
             // porty (uzly) na obou koncích; registrované po těle přípojnice, takže mají přednost
@@ -2532,7 +2979,8 @@ impl App {
                 let what = if on.is_some() { "připojit k přípojnici" } else { "vložit sem" };
                 painter.text(p + Vec2::new(14.0, 14.0), Align2::LEFT_TOP, format!("{} – {what}", t.label()), small.clone(), text_col);
             }
-            if let Some(t) = resp.dnd_release_payload::<Tool>() {
+            // pozor: release_payload zahodí i náklad jiného typu, proto nejdřív kontrola typu
+            if let Some(t) = resp.dnd_hover_payload::<Tool>().and_then(|_| resp.dnd_release_payload::<Tool>()) {
                 let on = target_at(p);
                 let pos = match on {
                     Some(j) => self.net.buses[j].pos,
@@ -2540,6 +2988,24 @@ impl App {
                 };
                 self.tool = *t;
                 act = Some(Act::Place(*t, pos, on));
+            }
+        }
+
+        // přetažení položky knihovny na plátno
+        if let Some(p) = pointer.filter(|p| canvas_rect.contains(*p)) {
+            if let Some(pick) = resp.dnd_hover_payload::<Pick>() {
+                if let Some(j) = target_at(p) {
+                    painter.rect_stroke(bus_rects[j].expand(4.0), 3.0_f32, Stroke::new(2.0_f32, GREEN), egui::StrokeKind::Outside);
+                }
+                painter.text(p + Vec2::new(14.0, 14.0), Align2::LEFT_TOP, library_picker::describe(*pick), small.clone(), text_col);
+            }
+            if let Some(pick) = resp.dnd_release_payload::<Pick>() {
+                let on = target_at(p);
+                let pos = match on {
+                    Some(j) => self.net.buses[j].pos,
+                    None => view::snap_pos(view::screen_to_world(p, origin, zoom)),
+                };
+                act = Some(Act::Drop(*pick, pos, on));
             }
         }
 
@@ -2572,7 +3038,36 @@ impl App {
         if let Some(a) = act {
             self.apply(a);
         }
+        if let Some(j) = skok {
+            let pos = self.net.buses[j].pos;
+            self.pan = canvas_rect.size() / 2.0 - Vec2::new(pos[0], pos[1]) * zoom;
+            self.multisel.clear();
+            self.selected = Some(Sel::Bus(j));
+            self.prepni_list(self.net.buses[j].list.clone());
+        }
     }
+}
+
+/// Umístění popisku větve. Jediná větev: `anchor + def`. Paralelní (`out` = směr ven od sousedů):
+/// text roste směrem ven, `line` = pořadí řádku.
+// shortcut: prostřední ze 3+ paralelních větví má popisky na výchozím místě a mohou se krýt se sousedy.
+fn side_label(anchor: Pos2, def: Vec2, out: Vec2, line: f32) -> (Pos2, Align2) {
+    if out == Vec2::ZERO {
+        (anchor + def, Align2::CENTER_CENTER)
+    } else if out.x.abs() > 0.5 {
+        let al = if out.x > 0.0 { Align2::LEFT_CENTER } else { Align2::RIGHT_CENTER };
+        (anchor + out * 12.0 + Vec2::new(0.0, 14.0 * line), al)
+    } else {
+        (anchor + out * (14.0 + 14.0 * line), Align2::CENTER_CENTER)
+    }
+}
+
+/// Nová přípojnice; na obsazeném místě se posune vedle.
+fn add_bus_free(n: &mut Network, name: String, un: f64, pos: [f32; 2], list: &str) -> usize {
+    let pos = logic::free_spot(n, pos, BUS_HALF_W, list);
+    let i = n.add_bus(name, un, pos);
+    n.buses[i].list = list.into();
+    i
 }
 
 /// Přidá větev a nastaví porty podle skutečného from/to (trafo se může otočit VN↔NN).
@@ -2614,5 +3109,32 @@ mod port_tests {
         let u = n.add_bus("U1".into(), 0.4, [300.0, 100.0]);
         let k = add_branch_ported(&mut n, "K".into(), 0, u, BranchKind::Line(LineParams::default()), Port::Right, Port::Left).unwrap();
         assert_eq!((n.branches[k].from_port, n.branches[k].to_port), (Some(Port::Right), Some(Port::Left)));
+    }
+}
+
+#[cfg(test)]
+mod list_tests {
+    use super::*;
+
+    #[test]
+    fn podlisty_stav_aplikace() {
+        let mut a = App::load(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/ukazka.ron").into());
+        // jen přepnutí pohledu není změna
+        a.novy_list();
+        a.prepni_list(String::new());
+        assert!(!a.neulozeno() && !a.history.can_undo());
+        a.selected = Some(Sel::Bus(1));
+        a.presun_na_list(&[1], "List 1".into());
+        assert!(a.neulozeno() && a.history.can_undo() && a.selected.is_none());
+        a.prepni_list("List 1".into());
+        a.act_add_bus([0.0, 0.0]);
+        assert_eq!(a.net.buses.last().unwrap().list, "List 1");
+        a.prejmenuj_list("RS1");
+        assert_eq!(a.list, "RS1");
+        a.undo();
+        assert!(a.list.is_empty());
+        a.prepni_list("List 1".into());
+        a.open();
+        assert!(a.list.is_empty() && a.multisel.is_empty() && !a.neulozeno());
     }
 }
