@@ -475,6 +475,7 @@ mod tests {
 
     fn sit() -> Network {
         let bus = |n: &str, x: f32| Bus {
+            list: String::new(),
             name: n.into(),
             v_nom_kv: 0.4,
             kind: if x == 0.0 { BusKind::Slack { v_pu: 1.0, angle_deg: 0.0 } } else { BusKind::Pq },

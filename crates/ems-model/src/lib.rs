@@ -53,6 +53,9 @@ pub struct PodkladNastaveni {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Bus {
     pub name: String,
+    /// Podlist (rozvaděč), na kterém se uzel kreslí; prázdné = hlavní. Jen zobrazení.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub list: String,
     /// Jmenovité napětí uzlu (sdružené) [kV].
     pub v_nom_kv: f64,
     pub kind: BusKind,

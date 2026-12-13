@@ -47,6 +47,7 @@ impl Network {
             base_mva: 100.0,
             f_hz: 50.0,
             buses: vec![Bus {
+                list: String::new(),
                 name: "Síť".to_string(),
                 v_nom_kv,
                 kind: BusKind::Slack {
@@ -71,6 +72,7 @@ impl Network {
     /// Přidá PQ uzel, vrátí jeho index.
     pub fn add_bus(&mut self, name: String, v_nom_kv: f64, pos: [f32; 2]) -> BusId {
         self.buses.push(Bus {
+            list: String::new(),
             name,
             v_nom_kv,
             kind: BusKind::Pq,
