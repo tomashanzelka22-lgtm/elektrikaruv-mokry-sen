@@ -434,7 +434,7 @@ impl VectorGroup {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TrafoParams {
     pub s_mva: f64,
     pub u_hv_kv: f64,
@@ -445,6 +445,39 @@ pub struct TrafoParams {
     pub pk_kw: f64,
     #[serde(default)]
     pub vector_group: VectorGroup,
+    /// Poloha odbočky (přepínač bez zatížení, na VN vinutí). 0 = jmenovitá.
+    /// Kladná přidává závity na VN, tedy snižuje napětí NN.
+    #[serde(default)]
+    pub tap_pos: i32,
+    /// Krok odbočky [%].
+    #[serde(default = "default_tap_step")]
+    pub tap_step_pct: f64,
+}
+
+fn default_tap_step() -> f64 {
+    2.5
+}
+
+impl Default for TrafoParams {
+    fn default() -> Self {
+        Self {
+            s_mva: 0.0,
+            u_hv_kv: 0.0,
+            u_lv_kv: 0.0,
+            uk_pct: 0.0,
+            pk_kw: 0.0,
+            vector_group: Default::default(),
+            tap_pos: 0,
+            tap_step_pct: default_tap_step(),
+        }
+    }
+}
+
+impl TrafoParams {
+    /// Násobek jmenovitého převodu VN/NN podle odbočky.
+    pub fn tap_ratio(&self) -> f64 {
+        1.0 + self.tap_pos as f64 * self.tap_step_pct / 100.0
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

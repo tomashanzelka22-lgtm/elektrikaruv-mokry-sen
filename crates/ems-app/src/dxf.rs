@@ -16,6 +16,22 @@ const TEXT_H: f32 = 4.0;
 
 type P = [f32; 2];
 
+/// Cíl kreslení schématu; souřadnice jsou editorové (Y dolů).
+pub trait Kreslic {
+    fn line(&mut self, layer: &str, a: P, b: P);
+    fn circle(&mut self, layer: &str, c: P, r: f32);
+    /// Oblouk od `a0` do `a1` stupňů v editorových souřadnicích (bod = c + r·(cos, sin)).
+    fn arc(&mut self, layer: &str, c: P, r: f32, a0: f32, a1: f32);
+    fn text(&mut self, layer: &str, at: P, h: f32, s: &str);
+    /// Silná čára šířky `w`.
+    fn thick(&mut self, layer: &str, a: P, b: P, w: f32);
+    fn poly(&mut self, layer: &str, pts: &[P]) {
+        for i in 0..pts.len() {
+            self.line(layer, pts[i], pts[(i + 1) % pts.len()]);
+        }
+    }
+}
+
 /// Zapisovač entit; souřadnice se při zápisu převádějí na DXF (Y nahoru).
 struct Dxf {
     out: String,
@@ -37,7 +53,9 @@ impl Dxf {
         self.out.push_str("0\nENDSEC\n0\nEOF\n");
         self.out
     }
+}
 
+impl Kreslic for Dxf {
     fn line(&mut self, layer: &str, a: P, b: P) {
         let _ = write!(
             self.out,
@@ -50,8 +68,7 @@ impl Dxf {
         let _ = write!(self.out, "0\nCIRCLE\n8\n{layer}\n10\n{:.3}\n20\n{:.3}\n30\n0.0\n40\n{:.3}\n", c[0], -c[1], r);
     }
 
-    /// Oblouk, úhly ve stupních v editorových souřadnicích (Y dolů) proti směru hodinových
-    /// ručiček na obrazovce; do DXF se převedou zrcadlením osy Y.
+    // úhly se do DXF převedou zrcadlením osy Y
     fn arc(&mut self, layer: &str, c: P, r: f32, a0: f32, a1: f32) {
         let (s, e) = (-a1, -a0);
         let _ = write!(
@@ -70,7 +87,7 @@ impl Dxf {
         let _ = write!(self.out, "0\nTEXT\n8\n{layer}\n10\n{:.3}\n20\n{:.3}\n30\n0.0\n40\n{:.3}\n1\n{s}\n", at[0], -at[1], h);
     }
 
-    /// Silná čára (POLYLINE se šířkou, R12).
+    // POLYLINE se šířkou (R12)
     fn thick(&mut self, layer: &str, a: P, b: P, w: f32) {
         let _ = write!(self.out, "0\nPOLYLINE\n8\n{layer}\n66\n1\n70\n0\n40\n{w:.3}\n41\n{w:.3}\n");
         for p in [a, b] {
@@ -80,26 +97,20 @@ impl Dxf {
         self.out.push_str(layer);
         self.out.push('\n');
     }
-
-    fn poly(&mut self, layer: &str, pts: &[P]) {
-        for i in 0..pts.len() {
-            self.line(layer, pts[i], pts[(i + 1) % pts.len()]);
-        }
-    }
 }
 
 fn add(a: P, d: P, t: f32) -> P {
     [a[0] + d[0] * t, a[1] + d[1] * t]
 }
 
-fn rect(d: &mut Dxf, c: P, u: P, w: f32, h: f32) {
+fn rect(d: &mut dyn Kreslic, c: P, u: P, w: f32, h: f32) {
     // u = směr "podél", v = kolmice
     let v = [-u[1], u[0]];
     let p = |a: f32, b: f32| add(add(c, u, a), v, b);
     d.poly(L_SYM, &[p(-w / 2.0, -h / 2.0), p(w / 2.0, -h / 2.0), p(w / 2.0, h / 2.0), p(-w / 2.0, h / 2.0)]);
 }
 
-fn znacka(d: &mut Dxf, c: P, z: &Znacka) {
+fn znacka(d: &mut dyn Kreslic, c: P, z: &Znacka) {
     let h = 8.0;
     match z.tvar {
         TvarZnacky::Obdelnik => rect(d, c, [1.0, 0.0], 2.0 * h, h),
@@ -111,7 +122,7 @@ fn znacka(d: &mut Dxf, c: P, z: &Znacka) {
 }
 
 /// Symbol větve ve středu `m`, směr `u` (jednotkový).
-fn branch_symbol(d: &mut Dxf, kind: &BranchKind, m: P, u: P) {
+fn branch_symbol(d: &mut dyn Kreslic, kind: &BranchKind, m: P, u: P) {
     let ang = u[1].atan2(u[0]).to_degrees();
     match kind {
         BranchKind::Line(_) => {}
@@ -143,6 +154,12 @@ fn branch_symbol(d: &mut Dxf, kind: &BranchKind, m: P, u: P) {
 /// Vyrobí DXF celého schématu.
 pub fn to_dxf(net: &Network) -> String {
     let mut d = Dxf::new();
+    kresli(net, &mut d);
+    d.finish()
+}
+
+/// Jednopólové schéma celé sítě (sdílí DXF a PDF).
+pub fn kresli(net: &Network, d: &mut dyn Kreslic) {
     let center = |i: usize| net.buses[i].pos;
 
     for b in &net.buses {
@@ -161,13 +178,13 @@ pub fn to_dxf(net: &Network) -> String {
         let u = [dx / len, dy / len];
         let m = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
         if let Some(z) = &br.znacka {
-            znacka(&mut d, m, z);
+            znacka(d, m, z);
         } else {
-            branch_symbol(&mut d, &br.kind, m, u);
+            branch_symbol(d, &br.kind, m, u);
         }
         if let Some(p) = &br.protection {
             let c = add(a, u, 14.0f32.min(len / 3.0));
-            rect(&mut d, c, u, 10.0, 5.0);
+            rect(d, c, u, 10.0, 5.0);
             if !matches!(p.kind, ProtKind::FuseGg) {
                 let v = [-u[1], u[0]];
                 d.line(L_SYM, add(c, v, -4.0), add(c, v, 4.0));
@@ -179,7 +196,7 @@ pub fn to_dxf(net: &Network) -> String {
     // zátěže a zdroje pod přípojnicí
     for (i, bus) in net.buses.iter().enumerate() {
         let mut k = 0;
-        let mut put = |d: &mut Dxf, name: &str, z: &Option<Znacka>, gen: bool| {
+        let mut put = |d: &mut dyn Kreslic, name: &str, z: &Option<Znacka>, gen: bool| {
             let x = bus.pos[0] - BUS_HALF_W + 25.0 + 50.0 * k as f32;
             k += 1;
             let top = [x, bus.pos[1]];
@@ -199,10 +216,13 @@ pub fn to_dxf(net: &Network) -> String {
             d.text(L_TXT, [x + 12.0, c[1] + 16.0], TEXT_H, name);
         };
         for l in net.loads.iter().filter(|l| l.bus == i) {
-            put(&mut d, &l.name, &l.znacka, false);
+            put(d, &l.name, &l.znacka, false);
         }
         for g in net.gens.iter().filter(|g| g.bus == i) {
-            put(&mut d, &g.name, &g.znacka, true);
+            put(d, &g.name, &g.znacka, true);
+        }
+        for m in net.motory.iter().filter(|m| m.bus == i) {
+            put(d, &m.name, &Some(Znacka { tvar: TvarZnacky::Kruh, text: "M".into() }), false);
         }
         // uzemnění uzlu
         if bus.earth_ohm.is_some() {
@@ -214,7 +234,6 @@ pub fn to_dxf(net: &Network) -> String {
             }
         }
     }
-    d.finish()
 }
 
 pub fn uloz_dxf(net: &Network, path: &str) -> Result<(), String> {
@@ -254,7 +273,7 @@ mod tests {
             assert!(s.contains(&format!("2\n{v}\n")));
         }
         pary(&s);
-        assert_eq!(pocet(&s, "LINE", L_LINE), net.branches.len() + net.loads.len() + net.gens.len()
+        assert_eq!(pocet(&s, "LINE", L_LINE), net.branches.len() + net.loads.len() + net.gens.len() + net.motory.len()
             + net.buses.iter().filter(|b| b.earth_ohm.is_some()).count());
         assert_eq!(pocet(&s, "LINE", L_BUS), net.buses.len());
         assert!(pocet(&s, "CIRCLE", L_SYM) > 0);

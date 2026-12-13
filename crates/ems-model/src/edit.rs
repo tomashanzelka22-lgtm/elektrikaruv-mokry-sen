@@ -460,7 +460,7 @@ impl Network {
                 if ta.vector_group != tb.vector_group {
                     vady.push("různé skupiny spojení");
                 }
-                if !v_match(ta.u_hv_kv / ta.u_lv_kv * 100.0, tb.u_hv_kv / tb.u_lv_kv * 100.0) {
+                if !v_match(ta.u_hv_kv * ta.tap_ratio() / ta.u_lv_kv * 100.0, tb.u_hv_kv * tb.tap_ratio() / tb.u_lv_kv * 100.0) {
                     vady.push("různé převody");
                 }
                 if (ta.uk_pct - tb.uk_pct).abs() > 0.1 * ta.uk_pct.min(tb.uk_pct) {

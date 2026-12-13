@@ -1,5 +1,6 @@
 //! Export kusovníku (CSV) a protokolu (PDF).
 
+use crate::dxf::{self, Kreslic};
 use ems_model::{library, ochrany_lib, prvky_lib, BranchKind, Network};
 use ems_solver::{PhaseLfResult, ScResult};
 use printpdf::{Color, IndirectFontRef, Line, Mm, PdfDocument, PdfLayerReference, Point, Rgb};
@@ -257,54 +258,101 @@ impl Pisar<'_> {
     }
 }
 
-fn cara(l: &PdfLayerReference, a: (f32, f32), b: (f32, f32)) {
-    l.add_line(Line { points: vec![(Point::new(Mm(a.0), Mm(a.1)), false), (Point::new(Mm(b.0), Mm(b.1)), false)], is_closed: false });
+/// Primitivum schématu v editorových souřadnicích (mm na výkresu DXF).
+enum Tvar {
+    Cara(Vec<[f32; 2]>, f32),
+    Text([f32; 2], f32, String),
 }
 
-fn obdelnik(l: &PdfLayerReference, c: (f32, f32), w: f32, h: f32) {
-    let (x0, x1, y0, y1) = (c.0 - w / 2.0, c.0 + w / 2.0, c.1 - h / 2.0, c.1 + h / 2.0);
-    let p = |x, y| (Point::new(Mm(x), Mm(y)), false);
-    l.set_fill_color(Color::Rgb(Rgb::new(0.1, 0.1, 0.1, None)));
-    l.add_polygon(printpdf::Polygon {
-        rings: vec![vec![p(x0, y0), p(x1, y0), p(x1, y1), p(x0, y1)]],
-        mode: printpdf::path::PaintMode::FillStroke,
-        winding_order: printpdf::path::WindingOrder::NonZero,
-    });
-    l.set_fill_color(Color::Rgb(Rgb::new(0.0, 0.0, 0.0, None)));
+#[derive(Default)]
+struct Zaznam(Vec<Tvar>);
+
+impl Kreslic for Zaznam {
+    fn line(&mut self, _: &str, a: [f32; 2], b: [f32; 2]) {
+        self.0.push(Tvar::Cara(vec![a, b], 0.0));
+    }
+    fn circle(&mut self, l: &str, c: [f32; 2], r: f32) {
+        self.arc(l, c, r, 0.0, 360.0);
+    }
+    fn arc(&mut self, _: &str, c: [f32; 2], r: f32, a0: f32, a1: f32) {
+        let body = (0..=24).map(|i| {
+            let t = (a0 + (a1 - a0) * i as f32 / 24.0).to_radians();
+            [c[0] + r * t.cos(), c[1] + r * t.sin()]
+        });
+        self.0.push(Tvar::Cara(body.collect(), 0.0));
+    }
+    fn text(&mut self, _: &str, at: [f32; 2], h: f32, s: &str) {
+        self.0.push(Tvar::Text(at, h, s.to_string()));
+    }
+    fn thick(&mut self, _: &str, a: [f32; 2], b: [f32; 2], w: f32) {
+        self.0.push(Tvar::Cara(vec![a, b], w));
+    }
+}
+
+/// Plocha schématu na stránce [mm]: x0, y0, x1, y1 (nad ní je hlavička).
+const PLOCHA: [f32; 4] = [12.0, 12.0, W - 12.0, H - 33.0];
+
+/// Schéma z geometrie `dxf::kresli`, zmenšené a vystředěné do `PLOCHA` (PDF: Y nahoru).
+fn schema_na_stranku(net: &Network) -> Vec<Tvar> {
+    let mut z = Zaznam::default();
+    dxf::kresli(net, &mut z);
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    let mut zahrn = |p: [f32; 2]| {
+        x0 = x0.min(p[0]);
+        y0 = y0.min(p[1]);
+        x1 = x1.max(p[0]);
+        y1 = y1.max(p[1]);
+    };
+    for t in &z.0 {
+        match t {
+            Tvar::Cara(body, _) => body.iter().for_each(|&p| zahrn(p)),
+            // šířka textu je odhad (0,9 výšky na znak)
+            Tvar::Text(p, h, s) => {
+                zahrn([p[0], p[1] - h]);
+                zahrn([p[0] + 0.9 * h * s.chars().count() as f32, p[1]]);
+            }
+        }
+    }
+    let (aw, ah) = (PLOCHA[2] - PLOCHA[0], PLOCHA[3] - PLOCHA[1]);
+    let (sx, sy) = ((x1 - x0).max(1.0), (y1 - y0).max(1.0));
+    // malá síť se nezvětšuje víc než 2×
+    let k = (aw / sx).min(ah / sy).min(2.0);
+    let (ox, oy) = (PLOCHA[0] + (aw - sx * k) / 2.0, PLOCHA[1] + (ah - sy * k) / 2.0);
+    let m = |p: [f32; 2]| [ox + (p[0] - x0) * k, oy + (y1 - p[1]) * k];
+    z.0.into_iter()
+        .map(|t| match t {
+            Tvar::Cara(body, w) => Tvar::Cara(body.into_iter().map(m).collect(), w * k),
+            Tvar::Text(p, h, s) => Tvar::Text(m(p), h * k, s),
+        })
+        .collect()
 }
 
 fn schema(p: &Pisar, net: &Network) {
     if net.buses.is_empty() {
         return;
     }
-    let (mut x0, mut x1, mut y0, mut y1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
-    for b in &net.buses {
-        x0 = x0.min(b.pos[0]);
-        x1 = x1.max(b.pos[0]);
-        y0 = y0.min(b.pos[1]);
-        y1 = y1.max(b.pos[1]);
-    }
-    // plocha schématu: okraje 20 mm, výška od 20 do 165 mm (shora zbývá místo na hlavičku)
-    let (aw, ah) = (W - 40.0, 130.0);
-    let (sx, sy) = ((x1 - x0).max(1.0), (y1 - y0).max(1.0));
-    let k = (aw / sx).min(ah / sy);
-    let (ox, oy) = (20.0 + (aw - sx * k) / 2.0, 22.0 + (ah - sy * k) / 2.0);
-    // pozice ve schématu rostou dolů, v PDF nahoru
-    let pos = |i: usize| (ox + (net.buses[i].pos[0] - x0) * k, oy + (y1 - net.buses[i].pos[1]) * k);
-    p.vrstva.set_outline_thickness(0.5);
     p.vrstva.set_outline_color(Color::Rgb(Rgb::new(0.2, 0.2, 0.2, None)));
-    for b in &net.branches {
-        if b.from < net.buses.len() && b.to < net.buses.len() {
-            let (a, c) = (pos(b.from), pos(b.to));
-            cara(&p.vrstva, a, c);
-            p.text(&b.name, (a.0 + c.0) / 2.0 + 1.0, (a.1 + c.1) / 2.0 + 1.0, 6.5);
+    for t in schema_na_stranku(net) {
+        match t {
+            Tvar::Cara(body, w) => {
+                // tloušťka v bodech (1 mm = 2,835 pt)
+                p.vrstva.set_outline_thickness((w * 2.835).max(0.4));
+                let points = body.iter().map(|q| (Point::new(Mm(q[0]), Mm(q[1])), false)).collect();
+                p.vrstva.add_line(Line { points, is_closed: false });
+            }
+            // výška verzálek ≈ 0,7 velikosti písma
+            Tvar::Text(q, h, s) => p.text(&s, q[0], q[1], h * 2.835 / 0.7),
         }
     }
-    for (i, b) in net.buses.iter().enumerate() {
-        let c = pos(i);
-        obdelnik(&p.vrstva, c, 14.0, 1.8);
-        p.text(&format!("{} ({} kV)", b.name, b.v_nom_kv), c.0 - 7.0, c.1 + 2.5, 7.5);
+}
+
+fn stav(v: Option<bool>) -> String {
+    match v {
+        Some(true) => "vyhovuje",
+        Some(false) => "NEVYHOVUJE",
+        None => "-",
     }
+    .into()
 }
 
 /// Vytvoří protokol v PDF.
@@ -319,7 +367,7 @@ pub fn uloz_pdf(net: &Network, lf: Option<&PhaseLfResult>, sc: Option<&ScResult>
 
     p.text(&format!("Protokol: {}", net.name), 12.0, H - 14.0, 18.0);
     p.text(&format!("Datum: {}", datum()), 12.0, H - 21.0, 10.0);
-    p.text("Zjednodušené schéma", 12.0, H - 28.0, 10.0);
+    p.text("Jednopólové schéma", 12.0, H - 28.0, 10.0);
     schema(&p, net);
 
     p.nova_stranka();
@@ -368,19 +416,34 @@ pub fn uloz_pdf(net: &Network, lf: Option<&PhaseLfResult>, sc: Option<&ScResult>
             .map(|(b, r)| vec![b.name.clone(), format!("{:.3}", r.ik3_max_ka), format!("{:.3}", r.ik1_min_ka)])
             .collect();
         p.tabulka(&["Přípojnice", "Ik3 max [kA]", "Ik1 min [kA]"], &[12.0, 70.0, 110.0], rows);
+        let jmeno = |k: usize| net.branches.get(k).map_or("?".to_string(), |b| b.name.clone());
         let rows = sc
             .checks
             .iter()
             .map(|c| {
                 vec![
-                    net.branches.get(c.branch).map_or("?".into(), |b| b.name.clone()),
+                    jmeno(c.branch).chars().take(32).collect(),
                     format!("{:.0}", c.ik1_min_a),
                     format!("{:.0}", c.ia_a),
                     (if c.disconnects { "vypne" } else { "NEVYPNE" }).into(),
+                    stav(Some(c.icn_ok)),
+                    stav(c.in_le_iz),
+                    stav(c.thermal_ok),
+                    stav(c.rcd_ok),
+                    stav(Some(c.ok())),
                 ]
             })
             .collect();
-        p.tabulka(&["Ochrana ve větvi", "Ik1 min [A]", "Ia [A]", "Kontrola vypnutí"], &[12.0, 80.0, 115.0, 145.0], rows);
+        p.tabulka(
+            &["Ochrana ve větvi", "Ik1 min [A]", "Ia [A]", "Vypnutí", "Icn", "Přetížení", "I²t kabelu", "RCD", "Celkem"],
+            &[12.0, 75.0, 98.0, 117.0, 140.0, 165.0, 192.0, 220.0, 248.0],
+            rows,
+        );
+        for c in &sc.checks {
+            for pozn in c.note.split("; ").filter(|s| !s.is_empty()) {
+                p.radek(&[format!("{}: {pozn}", jmeno(c.branch))], &[12.0], 8.0);
+            }
+        }
     }
 
     p.nadpis("Kusovník");
@@ -463,12 +526,27 @@ mod tests {
     }
 
     #[test]
+    fn schema_se_vejde_na_stranku() {
+        let [x0, y0, x1, y1] = PLOCHA;
+        let t = schema_na_stranku(&sit());
+        assert!(!t.is_empty());
+        for q in t.iter().flat_map(|t| match t {
+            Tvar::Cara(body, _) => body.clone(),
+            Tvar::Text(q, ..) => vec![*q],
+        }) {
+            assert!(q[0] >= x0 - 0.01 && q[0] <= x1 + 0.01 && q[1] >= y0 - 0.01 && q[1] <= y1 + 0.01, "{q:?}");
+        }
+    }
+
+    #[test]
     fn pdf_se_vygeneruje() {
         if najdi_font().is_none() {
             return;
         }
         let p = std::env::temp_dir().join("ems_test_protokol.pdf");
-        uloz_pdf(&sit(), None, None, p.to_str().unwrap()).unwrap();
+        let sc = ems_solver::solve_short_circuit(&sit(), Default::default()).unwrap();
+        assert!(!sc.checks.is_empty());
+        uloz_pdf(&sit(), None, Some(&sc), p.to_str().unwrap()).unwrap();
         assert!(std::fs::metadata(&p).unwrap().len() > 0);
         let _ = std::fs::remove_file(p);
     }

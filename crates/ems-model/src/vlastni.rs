@@ -616,7 +616,7 @@ impl Formular {
                 }
                 Polozka::Trafo(TrafoZ {
                     vyrobce, nazev: nazev.clone(),
-                    params: TrafoParams { s_mva: s, u_hv_kv: vn, u_lv_kv: nn, uk_pct: uk, pk_kw: pk, vector_group: self.skupina_spojeni },
+                    params: TrafoParams { s_mva: s, u_hv_kv: vn, u_lv_kv: nn, uk_pct: uk, pk_kw: pk, vector_group: self.skupina_spojeni, ..Default::default() },
                     zdroj, overeno: false,
                 })
             }

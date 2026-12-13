@@ -120,11 +120,13 @@ pub(crate) struct Mods {
     pub drop_pos_shunt: bool,
     /// Korekce impedance trafa KT (IEC 60909 Ik max), cmax podle NN strany trafa.
     pub trafo_kt: bool,
+    /// Jmenovitý převod trafa bez ohledu na odbočku (IEC 60909: rozsah odboček kryje KT).
+    pub rated_ratio: bool,
 }
 
 impl Default for Mods {
     fn default() -> Self {
-        Self { line_r_factor: 1.0, drop_pos_shunt: false, trafo_kt: false }
+        Self { line_r_factor: 1.0, drop_pos_shunt: false, trafo_kt: false, rated_ratio: false }
     }
 }
 
@@ -188,7 +190,8 @@ fn line_local(from: usize, to: usize, p: &LineParams, m: &Mods) -> Local {
 fn trafo_local(hv: usize, lv: usize, t: &TrafoParams, m: &Mods) -> Local {
     let vg = t.vector_group;
     let s3 = 3f64.sqrt();
-    let u_w_hv = t.u_hv_kv * 1e3 / if vg.hv_delta() { 1.0 } else { s3 };
+    let tap = if m.rated_ratio { 1.0 } else { t.tap_ratio() };
+    let u_w_hv = t.u_hv_kv * tap * 1e3 / if vg.hv_delta() { 1.0 } else { s3 };
     let u_w_lv = t.u_lv_kv * 1e3 / if vg.lv_delta() { 1.0 } else { s3 };
     let ratio = u_w_hv / u_w_lv;
     let s_ph = t.s_mva * 1e6 / 3.0;
@@ -398,15 +401,55 @@ pub fn solve_phase_load_flow(net: &Network, opt: PhaseOptions) -> Result<PhaseLf
     let y_fs_vs = DVector::from_fn(m, |r, _| fixed_idx.iter().map(|&j| ypu[(free[r], j)] * v[j]).sum::<C64>());
     let lu = y_ff.lu();
 
-    let injections = |v: &DVector<C64>| {
+    // PV uzly: 3f jalový výkon navíc drží sousledné napětí na zadané hodnotě.
+    // shortcut: PV bez Q limitů (Gen nemá Qmin/Qmax), doplnit spolu s poli limitů.
+    let dead = net.unenergized_buses();
+    let pv: Vec<(usize, f64)> = (0..nb)
+        .filter_map(|b| match net.buses[b].kind {
+            BusKind::Pv { v_pu } if !dead.contains(&b) => Some((b, v_pu)),
+            _ => None,
+        })
+        .collect();
+    let a = C64::from_polar(1.0, 2.0 * std::f64::consts::PI / 3.0);
+    let rot = [C64::new(1.0, 0.0), a * a, a];
+    let v1 = |v: &DVector<C64>, b: usize| (v[node(b, 0)] + a * v[node(b, 1)] + a * a * v[node(b, 2)]) / 3.0;
+    // Citlivost |V1| na jalový výkon na fázi = imaginární část sousledné Theveninovy matice PV uzlů.
+    let mut xth = DMatrix::<f64>::zeros(pv.len(), pv.len());
+    for (c, &(bc, _)) in pv.iter().enumerate() {
+        let e = DVector::from_fn(m, |r, _| {
+            let i = free[r];
+            if i / NODES == bc && i % NODES < 3 { rot[i % NODES] } else { ZERO }
+        });
+        let x = lu.solve(&e).ok_or(SolveError::Singular)?;
+        let mut full = DVector::from_element(n, ZERO);
+        for (r, &i) in free.iter().enumerate() {
+            full[i] = x[r];
+        }
+        for (r, &(br, _)) in pv.iter().enumerate() {
+            xth[(r, c)] = v1(&full, br).im;
+        }
+    }
+    let xth = xth.lu();
+    let mut q_pv = DVector::<f64>::zeros(pv.len());
+    let pv_elems: Vec<[PowerElement; 3]> = pv
+        .iter()
+        .map(|&(b, _)| {
+            [0, 1, 2].map(|k| PowerElement { p: node(b, k), q: nref(b).or(Some(node(b, (k + 1) % 3))), s_pu: ZERO })
+        })
+        .collect();
+
+    let injections = |v: &DVector<C64>, q_pv: &DVector<f64>| {
         let mut inj = DVector::from_element(n, ZERO);
-        for e in &elems {
+        let pv = pv_elems.iter().zip(q_pv.iter()).flat_map(|(es, &q)| {
+            es.iter().map(move |e| (e, C64::new(0.0, -q)))
+        });
+        for (e, s_pu) in elems.iter().map(|e| (e, e.s_pu)).chain(pv) {
             let vq = e.q.map(|q| v[q]).unwrap_or(ZERO);
             let dv = v[e.p] - vq;
             if dv.norm() < 1e-6 {
                 continue;
             }
-            let i = (e.s_pu / dv).conj();
+            let i = (s_pu / dv).conj();
             inj[e.p] -= i;
             if let Some(q) = e.q {
                 inj[q] += i;
@@ -429,7 +472,14 @@ pub fn solve_phase_load_flow(net: &Network, opt: PhaseOptions) -> Result<PhaseLf
         if !vf.iter().all(|x| x.re.is_finite() && x.im.is_finite()) {
             return Err(SolveError::Singular);
         }
-        inj = injections(&v);
+        let dv = DVector::from_fn(pv.len(), |r, _| (pv[r].1 - v1(&v, pv[r].0).norm()) * v1(&v, pv[r].0).norm());
+        let pv_err = dv.iter().fold(0.0, |e: f64, x| e.max(x.abs()));
+        // nalgebra padá na řešení s nulovým rozměrem
+        if !pv.is_empty() {
+            q_pv += xth.solve(&dv).ok_or(SolveError::Singular)?;
+        }
+        diff = diff.max(pv_err);
+        inj = injections(&v, &q_pv);
         if iterations > 0 && diff < opt.tol_pu {
             break;
         }
@@ -441,7 +491,6 @@ pub fn solve_phase_load_flow(net: &Network, opt: PhaseOptions) -> Result<PhaseLf
 
     // Výsledky
     let v_si: Vec<C64> = (0..n).map(|i| v[i] * vb[i]).collect();
-    let a = C64::from_polar(1.0, 2.0 * std::f64::consts::PI / 3.0);
     let buses = (0..nb)
         .map(|b| {
             let has_neutral = active[node(b, N)];
@@ -451,7 +500,7 @@ pub fn solve_phase_load_flow(net: &Network, opt: PhaseOptions) -> Result<PhaseLf
             let vab = v_si[node(b, 0)] - v_si[node(b, 1)];
             let vbc = v_si[node(b, 1)] - v_si[node(b, 2)];
             let vca = v_si[node(b, 2)] - v_si[node(b, 0)];
-            let v1 = (vab + a * vbc + a * a * vca) / 3.0;
+            let u1 = (vab + a * vbc + a * a * vca) / 3.0;
             let v2 = (vab + a * a * vbc + a * vca) / 3.0;
             PhaseBusResult {
                 has_neutral,
@@ -460,7 +509,7 @@ pub fn solve_phase_load_flow(net: &Network, opt: PhaseOptions) -> Result<PhaseLf
                 u_ll_v: [vab.norm(), vbc.norm(), vca.norm()],
                 u_n_v: if has_neutral { vn.norm() } else { 0.0 },
                 drop_pct: [0, 1, 2].map(|k| (1.0 - ph(k).norm() / u_nom) * 100.0),
-                vuf_pct: if v1.norm() > 0.0 { v2.norm() / v1.norm() * 100.0 } else { 0.0 },
+                vuf_pct: if u1.norm() > 0.0 { v2.norm() / u1.norm() * 100.0 } else { 0.0 },
             }
         })
         .collect();
@@ -571,6 +620,55 @@ mod tests {
         assert!((sym.total_loss_mw - abc.total_loss_mw).abs() < 1e-6);
     }
 
+    fn assert_abc_matches_nr(net: &Network) -> crate::LfResult {
+        let sym = solve_load_flow(net, LfOptions::default()).unwrap();
+        let abc = solve_phase_load_flow(net, PhaseOptions::default()).unwrap();
+        for (i, (s, p)) in sym.buses.iter().zip(&abc.buses).enumerate() {
+            let u_nom = net.buses[i].v_nom_kv * 1e3 / 3f64.sqrt();
+            for k in 0..3 {
+                let vpu = p.u_ln_v[k] / u_nom;
+                assert!((vpu - s.v_pu).abs() < 1e-6, "uzel {i} fáze {k}: {vpu} vs {}", s.v_pu);
+            }
+        }
+        assert!((sym.total_loss_mw - abc.total_loss_mw).abs() < 1e-6);
+        // parazitní admitance ve fázovém modelu posouvá Q o ~1e-5 Mvar
+        assert!((sym.slack_q_mvar - abc.slack_q_mvar).abs() < 1e-3);
+        sym
+    }
+
+    fn balanced_example() -> Network {
+        let mut net = Network::from_ron(include_str!("../../../examples/ukazka.ron")).unwrap();
+        net.loads.iter_mut().for_each(|l| l.conn = LoadConn::Wye);
+        net
+    }
+
+    #[test]
+    fn pv_bus_holds_voltage_like_symmetric() {
+        let mut net = balanced_example();
+        // Rozvodna a trafostanice 22 kV: dva PV uzly = i vzájemná vazba regulátorů.
+        let pv = [3, 4];
+        for i in pv {
+            net.buses[i].kind = BusKind::Pv { v_pu: 1.01 };
+        }
+        let r = assert_abc_matches_nr(&net);
+        for i in pv {
+            assert!((r.buses[i].v_pu - 1.01).abs() < 1e-8);
+        }
+    }
+
+    #[test]
+    fn tap_lowers_lv_voltage() {
+        let mut net = balanced_example();
+        let k = net.branches.iter().position(|b| matches!(b.kind, BranchKind::Transformer(_))).unwrap();
+        let lv = net.branches[k].to;
+        let u0 = assert_abc_matches_nr(&net).buses[lv].v_pu;
+        if let BranchKind::Transformer(t) = &mut net.branches[k].kind {
+            t.tap_pos = 2;
+        }
+        let u2 = assert_abc_matches_nr(&net).buses[lv].v_pu;
+        assert!((u2 / u0 - 1.0 / 1.05).abs() < 0.01, "{u0} -> {u2}");
+    }
+
     /// Ferrantiho jev i ve fázovém modelu.
     #[test]
     fn ferranti_phase() {
@@ -618,6 +716,7 @@ mod tests {
                         uk_pct: 4.0,
                         pk_kw: 4.6,
                         vector_group: vg,
+                        ..Default::default()
                     }),
                 },
                 Branch { from_port: None, to_port: None, znacka: None, protection: None,

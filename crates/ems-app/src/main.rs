@@ -1676,9 +1676,15 @@ impl App {
                 }
             });
         } else {
-            ui.label(match bus.kind {
-                BusKind::Pv { .. } => "Typ: zdroj (PV), ve fázovém výpočtu jako PQ",
-                _ => "Typ: zátěžový uzel (PQ)",
+            ui.horizontal(|ui| {
+                let mut pv = matches!(bus.kind, BusKind::Pv { .. });
+                if ui.checkbox(&mut pv, "Regulace napětí (PV)").changed() {
+                    bus.kind = if pv { BusKind::Pv { v_pu: 1.0 } } else { BusKind::Pq };
+                    changed = true;
+                }
+                if let BusKind::Pv { v_pu } = &mut bus.kind {
+                    changed |= ui.add(egui::DragValue::new(v_pu).speed(0.001).range(0.8..=1.2).suffix(" p.u.")).changed();
+                }
             });
         }
 
@@ -2058,6 +2064,11 @@ impl App {
                     for vg in ems_model::VectorGroup::ALL {
                         changed |= ui.selectable_value(&mut t.vector_group, vg, format!("{vg:?}")).changed();
                     }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Odbočka").on_hover_text("Přepínač bez zatížení na VN. Kladná poloha snižuje napětí NN.");
+                    changed |= ui.add(egui::DragValue::new(&mut t.tap_pos).speed(0.05).range(-8..=8)).changed();
+                    changed |= ui.add(egui::DragValue::new(&mut t.tap_step_pct).speed(0.05).range(0.0..=5.0).prefix("krok ").suffix(" %")).changed();
                 });
             }
         }

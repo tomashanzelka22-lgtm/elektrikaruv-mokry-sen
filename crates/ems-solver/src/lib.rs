@@ -3,7 +3,7 @@
 //! - `phase`: fázový load flow abc + N, nesymetrie, skupiny spojení trafa.
 //! - `shortcircuit`: zkraty ČSN EN 60909-0, smyčka, kontrola jističů.
 
-use ems_model::{BusKind, Network};
+use ems_model::{Branch, BranchKind, BusKind, Network};
 use nalgebra::{DMatrix, DVector};
 use num_complex::Complex64 as C64;
 
@@ -31,6 +31,14 @@ pub enum SolveError {
     Singular,
 }
 
+/// Převod odbočky na straně `from` (ostatní větve 1).
+pub(crate) fn tap(br: &Branch) -> f64 {
+    match &br.kind {
+        BranchKind::Transformer(t) => t.tap_ratio(),
+        _ => 1.0,
+    }
+}
+
 /// Admitanční matice uzlů v per-unit.
 pub fn build_ybus(net: &Network) -> DMatrix<C64> {
     let n = net.buses.len();
@@ -39,10 +47,11 @@ pub fn build_ybus(net: &Network) -> DMatrix<C64> {
         let pi = net.pi_pu(br);
         let ys = C64::new(1.0, 0.0) / pi.z;
         let (f, t) = (br.from, br.to);
-        y[(f, f)] += ys + pi.y_half;
+        let a = tap(br);
+        y[(f, f)] += (ys + pi.y_half) / (a * a);
         y[(t, t)] += ys + pi.y_half;
-        y[(f, t)] -= ys;
-        y[(t, f)] -= ys;
+        y[(f, t)] -= ys / a;
+        y[(t, f)] -= ys / a;
     }
     y
 }

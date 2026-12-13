@@ -339,6 +339,7 @@ pub fn solve_short_circuit(net: &Network, opt: ScOptions) -> Result<ScResult, So
         net,
         &Mods {
             drop_pos_shunt: true,
+            rated_ratio: true,
             trafo_kt: true,
             ..Mods::default()
         },
@@ -348,6 +349,7 @@ pub fn solve_short_circuit(net: &Network, opt: ScOptions) -> Result<ScResult, So
         net,
         &Mods {
             drop_pos_shunt: true,
+            rated_ratio: true,
             line_r_factor: 1.0 + 0.004 * (opt.theta_end_c - 20.0),
             ..Mods::default()
         },
@@ -357,6 +359,7 @@ pub fn solve_short_circuit(net: &Network, opt: ScOptions) -> Result<ScResult, So
         net,
         &Mods {
             drop_pos_shunt: true,
+            rated_ratio: true,
             ..Mods::default()
         },
         false,
@@ -521,6 +524,7 @@ mod tests {
             uk_pct: 6.0,
             pk_kw: 6.5,
             vector_group: VectorGroup::Dyn11,
+            ..Default::default()
         }
     }
 

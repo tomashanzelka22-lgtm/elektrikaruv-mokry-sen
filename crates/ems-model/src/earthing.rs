@@ -439,6 +439,7 @@ mod tests {
                     uk_pct: 6.0,
                     pk_kw: 6.5,
                     vector_group: VectorGroup::Dyn11,
+                    ..Default::default()
                 }),
                 protection: None,
             },
