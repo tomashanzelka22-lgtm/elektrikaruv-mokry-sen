@@ -422,6 +422,10 @@ impl App {
         match soubor::dialog(ctx, akce, &self.path, self.soubor.is_some()) {
             soubor::Volba::Nic => return,
             soubor::Volba::Zrusit => {
+                // „Procházet…“ už přepsalo pole cesty, vrátit na otevřený soubor
+                if let (soubor::Akce::Otevrit, Some(s)) = (akce, &self.soubor) {
+                    self.path = s.clone();
+                }
                 self.ceka = None;
                 return;
             }

@@ -428,7 +428,7 @@ pub fn uloz_pdf(net: &Network, lf: Option<&PhaseLfResult>, sc: Option<&ScResult>
                     (if c.disconnects { "vypne" } else { "NEVYPNE" }).into(),
                     stav(Some(c.icn_ok)),
                     stav(c.in_le_iz),
-                    stav(c.thermal_ok),
+                    c.thermal_ok.map_or("neověřeno".into(), |v| stav(Some(v))),
                     stav(c.rcd_ok),
                     stav(Some(c.ok())),
                 ]
