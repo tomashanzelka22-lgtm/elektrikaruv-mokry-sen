@@ -44,6 +44,24 @@ pub fn upozorneni(cesta: &str) -> Option<String> {
     novejsi.then(|| format!("Neuložené změny z minula jsou v {z}"))
 }
 
+/// Systémový dialog otevření (`ulozit` = false) nebo uložení; None = zrušeno.
+pub fn vyber_soubor(cesta: &str, ulozit: bool) -> Option<String> {
+    let p = Path::new(cesta);
+    let mut d = rfd::FileDialog::new().add_filter("Síť (RON)", &["ron"]);
+    if let Some(dir) = p.parent().filter(|d| d.is_dir()) {
+        d = d.set_directory(dir);
+    }
+    let vybrano = if ulozit {
+        if let Some(jmeno) = p.file_name() {
+            d = d.set_file_name(jmeno.to_string_lossy());
+        }
+        d.save_file()
+    } else {
+        d.pick_file()
+    };
+    vybrano?.into_os_string().into_string().ok()
+}
+
 pub fn dialog(ctx: &egui::Context, akce: Akce, cesta: &str, lze_ulozit: bool) -> Volba {
     let mut volba = Volba::Nic;
     let m = egui::Modal::new(egui::Id::new("potvrzeni")).show(ctx, |ui| {

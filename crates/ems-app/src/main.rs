@@ -346,7 +346,7 @@ impl App {
         self.status = "Změněno, spočítej znovu.".into();
     }
 
-    /// Stavový řádek bývá za okrajem okna, důležité zprávy proto jdou do okna.
+    /// Stavový řádek se snadno přehlédne, důležité zprávy proto jdou do okna.
     fn varuj(&mut self, zpravy: Vec<String>) {
         if !zpravy.is_empty() {
             self.show_lf_warnings = true;
@@ -797,9 +797,24 @@ impl App {
                 return;
             }
         };
+        // nová přípojnice v prázdnu dostane napětí prvku, ne to z lišty
+        let rated = match p {
+            Pick::Cable(c) => Some(c.u_nom_kv),
+            Pick::Reactor(t) => Some(t.params.un_kv),
+            Pick::Switch(t) => Some(t.params.un_kv),
+            Pick::Motor(t) => Some(t.un_kv),
+            Pick::Kompenzace(t) => Some(t.un_kv),
+            Pick::Vlastni(v) => Some(v.hodnoty.un_kv),
+            Pick::Trafo(_) | Pick::Zdroj(_) | Pick::Ochrana(_) => None,
+        };
         self.choose(p);
         self.tool = tool;
+        let lista = self.new_un_kv;
+        if let Some(kv) = rated.filter(|kv| *kv > 0.0) {
+            self.new_un_kv = logic::bus_un(kv);
+        }
         self.act_place(tool, pos, on);
+        self.new_un_kv = lista;
     }
 
     fn act_place(&mut self, tool: Tool, pos: [f32; 2], on: Option<usize>) {
@@ -818,12 +833,13 @@ impl App {
                         Some(i) => (i, n.buses[i].pos),
                         None => {
                             let nm = n.unique_bus_name("U");
-                            (n.add_bus(nm, un_new, pos), pos)
+                            let i = add_bus_free(n, nm, un_new, pos);
+                            (i, n.buses[i].pos)
                         }
                     };
                     let un = n.buses[a].v_nom_kv;
                     let nm = n.unique_bus_name("U");
-                    let b = n.add_bus(nm, un, below(start, DY));
+                    let b = add_bus_free(n, nm, un, below(start, DY));
                     let k = add_branch_ported(n, name, a, b, kind, Port::Right, Port::Right)?;
                     n.branches[k].znacka = znacka;
                     Ok(b)
@@ -852,13 +868,14 @@ impl App {
                         Some(i) => (i, n.buses[i].pos),
                         None => {
                             let nm = n.unique_bus_name("U");
-                            (n.add_bus(nm, uh, pos), pos)
+                            let i = add_bus_free(n, nm, uh, pos);
+                            (i, n.buses[i].pos)
                         }
                     };
                     // druhá strana: pod přípojnicí (NN) nebo nad ní (VN)
                     let (un2, dy) = if hv_on { (ul, DY) } else { (uh, -DY) };
                     let nm = n.unique_bus_name("U");
-                    let b = n.add_bus(nm, un2, below(start, dy));
+                    let b = add_bus_free(n, nm, un2, below(start, dy));
                     add_branch_ported(n, name, a, b, kind, Port::Right, Port::Right).map(|_| b)
                 });
                 if let Some(b) = res {
@@ -874,7 +891,7 @@ impl App {
                         let un = self.new_un_kv;
                         // přípojnice + prvek jako jeden krok
                         let before = self.net.clone();
-                        let i = self.net.add_bus(nm, un, pos);
+                        let i = add_bus_free(&mut self.net, nm, un, pos);
                         self.history.push(before);
                         self.add_on_bus(tool, i, false);
                         self.invalidate();
@@ -932,7 +949,7 @@ impl App {
         let name = self.net.unique_bus_name("U");
         let un = self.new_un_kv;
         let label = name.clone();
-        if let Some(id) = self.edit(|n| Ok::<_, EditError>(n.add_bus(name, un, pos))) {
+        if let Some(id) = self.edit(|n| Ok::<_, EditError>(add_bus_free(n, name, un, pos))) {
             self.selected = Some(Sel::Bus(id));
             self.status = format!("Přidána přípojnice {label} ({un} kV)");
         }
@@ -1081,7 +1098,8 @@ impl App {
         let name = tools::unique_name(&base, |n| self.net.branches.iter().any(|b| b.name == n));
         let label = bus_name.clone();
         let res = self.edit(|n| {
-            let j = n.add_bus(bus_name, un, pos);
+            let j = add_bus_free(n, bus_name, un, pos);
+            let pos = n.buses[j].pos;
             // nová přípojnice se připojí portem natočeným ke zdroji
             let tp = logic::nearest_port(pos[0], n.buses[from].pos[0]);
             match add_branch_ported(n, name, from, j, kind, fp, tp) {
@@ -1177,6 +1195,8 @@ fn empty_net() -> Network {
 const BUS_HALF_W: f32 = 50.0;
 const PORT_R: f32 = 5.0;
 const PORT_HIT_R: f32 = 9.0;
+/// Rozestup paralelních větví [px při zoomu 1].
+const PARALLEL_GAP: f32 = 44.0;
 const HINT_PORT: &str = "Táhni z uzlu na jinou přípojnici (nebo do prázdna = nová přípojnice)";
 const HINT_BODY: &str = "Táhni = posun přípojnice";
 const GREEN: Color32 = Color32::from_rgb(70, 180, 100);
@@ -1289,7 +1309,7 @@ impl eframe::App for App {
         }
 
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Soubor:");
                 ui.add(egui::TextEdit::singleline(&mut self.path).desired_width(240.0));
                 if ui.button("Nový").clicked() {
@@ -1298,8 +1318,21 @@ impl eframe::App for App {
                 if ui.button("Otevřít").clicked() {
                     self.chci(soubor::Akce::Otevrit);
                 }
+                if ui.button("Procházet…").clicked() {
+                    if let Some(p) = soubor::vyber_soubor(&self.path, false) {
+                        self.path = p;
+                        self.chci(soubor::Akce::Otevrit);
+                    }
+                }
                 if ui.button("Uložit").clicked() {
                     self.save();
+                }
+                if ui.button("Uložit jako…").clicked() {
+                    // přepsání potvrzuje už systémový dialog
+                    if let Some(p) = soubor::vyber_soubor(&self.path, true) {
+                        self.path = p.clone();
+                        self.save_to(p);
+                    }
                 }
                 if ui.button("PDF protokol").clicked() {
                     let cesta = export::cesta_s_priponou(&self.path, "pdf");
@@ -1364,9 +1397,12 @@ impl eframe::App for App {
                 if self.sc.is_some() && ui.selectable_label(self.view == View::ShortCircuit, "zobrazit zkraty").clicked() {
                     self.view = View::ShortCircuit;
                 }
-                ui.separator();
-                ui.label(&self.status);
             });
+        });
+
+        // před bočními panely, aby byl přes celou šířku
+        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+            ui.add(egui::Label::new(&self.status).truncate());
         });
 
         egui::SidePanel::left("tools").default_width(260.0).show(ctx, |ui| self.tools_panel(ui));
@@ -2331,8 +2367,20 @@ impl App {
         // větve
         let mut new_sel = None;
         for (k, br) in self.net.branches.iter().enumerate() {
-            let a = attach(self.net.buses[br.from].pos, br.from_port);
-            let b = attach(self.net.buses[br.to].pos, br.to_port);
+            let port_a = attach(self.net.buses[br.from].pos, br.from_port);
+            let port_b = attach(self.net.buses[br.to].pos, br.to_port);
+            // paralelní větve: odsunout do stran, k portům vedou krátké šikmé přívody
+            let par = logic::parallel_offset(&self.net, k);
+            let (mut a, mut b, mut out) = (port_a, port_b, Vec2::ZERO);
+            if par != 0.0 {
+                let d = (port_b - port_a).normalized();
+                let flip = if br.from > br.to { -1.0 } else { 1.0 };
+                let off = Vec2::new(-d.y, d.x) * (flip * par * PARALLEL_GAP * scale);
+                let stub = d * (12.0 * scale).min((port_b - port_a).length() * 0.2);
+                a = port_a + stub + off;
+                b = port_b - stub + off;
+                out = off.normalized();
+            }
             let res = lf.and_then(|r| r.branches.get(k));
             let check = sc.and_then(|r| r.checks.iter().find(|c| c.branch == k));
             let col = match (res, check) {
@@ -2342,6 +2390,10 @@ impl App {
                 _ => GRAY,
             };
             let sty = symbols::Sty { stroke: Stroke::new(2.5_f32, col), bg, scale };
+            if par != 0.0 {
+                painter.line_segment([port_a, a], sty.stroke);
+                painter.line_segment([b, port_b], sty.stroke);
+            }
             let len = (b - a).length();
             let dir = if len > 0.1 { (b - a) / len } else { Vec2::Y };
             let mid = a + (b - a) * 0.5;
@@ -2413,17 +2465,21 @@ impl App {
                     symbols::rcd(&painter, at + dir * (18.0 * scale), dir, &psty);
                     label = format!("{label} + RCD {ma:.0} mA");
                 }
-                painter.text(at + normal * 0.9, Align2::CENTER_CENTER, label, small.clone(), box_col);
+                let (p, al) = side_label(at, normal * 0.9, out, 0.0);
+                painter.text(p, al, label, small.clone(), box_col);
             }
-            painter.text(mid + normal, Align2::CENTER_CENTER, name, small.clone(), text_col);
+            let (p, al) = side_label(mid, normal, out, 0.0);
+            painter.text(p, al, name, small.clone(), text_col);
             if let Some(r) = res {
                 let pct = r.loading_pct.map(|p| format!(" | {p:.0} %")).unwrap_or_default();
                 let n = r.neutral_a().filter(|x| *x > 0.05).map(|x| format!(" | N {x:.1} A")).unwrap_or_default();
-                painter.text(mid - normal, Align2::CENTER_CENTER, format!("max {:.1} A{n}{pct}", r.max_phase_a()), small.clone(), col);
+                let (p, al) = side_label(mid, -normal, out, 1.0);
+                painter.text(p, al, format!("max {:.1} A{n}{pct}", r.max_phase_a()), small.clone(), col);
             }
             if let Some(c) = check {
                 let t = if c.disconnects { "vypne".to_string() } else { format!("NEVYPNE {:.0} < {:.0} A", c.ik1_min_a, c.ia_a) };
-                painter.text(mid - normal, Align2::CENTER_CENTER, t, small.clone(), ok_color(c.ok()));
+                let (p, al) = side_label(mid, -normal, out, 1.0);
+                painter.text(p, al, t, small.clone(), ok_color(c.ok()));
             }
         }
 
@@ -2770,6 +2826,26 @@ impl App {
             self.apply(a);
         }
     }
+}
+
+/// Umístění popisku větve. Jediná větev: `anchor + def`. Paralelní (`out` = směr ven od sousedů):
+/// text roste směrem ven, `line` = pořadí řádku.
+// shortcut: prostřední ze 3+ paralelních větví má popisky na výchozím místě a mohou se krýt se sousedy.
+fn side_label(anchor: Pos2, def: Vec2, out: Vec2, line: f32) -> (Pos2, Align2) {
+    if out == Vec2::ZERO {
+        (anchor + def, Align2::CENTER_CENTER)
+    } else if out.x.abs() > 0.5 {
+        let al = if out.x > 0.0 { Align2::LEFT_CENTER } else { Align2::RIGHT_CENTER };
+        (anchor + out * 12.0 + Vec2::new(0.0, 14.0 * line), al)
+    } else {
+        (anchor + out * (14.0 + 14.0 * line), Align2::CENTER_CENTER)
+    }
+}
+
+/// Nová přípojnice; na obsazeném místě se posune vedle.
+fn add_bus_free(n: &mut Network, name: String, un: f64, pos: [f32; 2]) -> usize {
+    let pos = logic::free_spot(n, pos, BUS_HALF_W);
+    n.add_bus(name, un, pos)
 }
 
 /// Přidá větev a nastaví porty podle skutečného from/to (trafo se může otočit VN↔NN).

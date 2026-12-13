@@ -399,6 +399,12 @@ pub struct LineParams {
     /// Venkovní vedení (jinak kabel). Jen pro značku ve schématu.
     #[serde(default)]
     pub overhead: bool,
+    /// Průřez fázového vodiče [mm²] pro tepelnou kontrolu zkratu (None = neznámý).
+    #[serde(default)]
+    pub s_mm2: Option<f64>,
+    /// Součinitel k [A·√s/mm²] podle materiálu a izolace (None = neznámý).
+    #[serde(default)]
+    pub k_zkrat: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
