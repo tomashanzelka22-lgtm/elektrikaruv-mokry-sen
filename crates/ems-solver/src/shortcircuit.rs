@@ -500,6 +500,7 @@ mod tests {
 
     fn bus(name: &str, kv: f64, kind: BusKind, earth: Option<f64>) -> Bus {
         Bus {
+            list: String::new(),
             name: name.into(),
             v_nom_kv: kv,
             kind,

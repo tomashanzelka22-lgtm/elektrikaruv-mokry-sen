@@ -219,7 +219,7 @@ mod tests {
     use ems_model::*;
 
     fn bus(name: &str, kv: f64, kind: BusKind) -> Bus {
-        Bus { name: name.into(), v_nom_kv: kv, kind, pos: [0.0, 0.0], earth_ohm: None, bond_n_pe: false, sk_mva: None, rx: None, earthing: None }
+        Bus { list: String::new(), name: name.into(), v_nom_kv: kv, kind, pos: [0.0, 0.0], earth_ohm: None, bond_n_pe: false, sk_mva: None, rx: None, earthing: None }
     }
 
     /// Vedení 400 kV, 1000 km, naprázdno. Analyticky: U2 = U1 / cosh(γl) (Ferrantiho jev).
