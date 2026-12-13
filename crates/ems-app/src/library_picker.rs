@@ -124,6 +124,13 @@ fn makers() -> Vec<&'static str> {
     v
 }
 
+/// Položka seznamu: klik ji vybere, tahem jde přetáhnout na plátno.
+fn item(ui: &mut egui::Ui, current: Option<Pick>, p: Pick, label: impl Into<egui::WidgetText>) -> egui::Response {
+    let resp = ui.selectable_label(same(current, p), label).interact(egui::Sense::click_and_drag());
+    resp.dnd_set_drag_payload(p);
+    resp.on_hover_text(hover(p))
+}
+
 /// Seznam kabelů a trafa z knihovny s vyhledáváním a filtrem.
 /// `current` = právě zvolená položka (zvýrazní se). Vrací novou volbu při kliknutí.
 pub fn picker(ui: &mut egui::Ui, state: &mut PickerState, current: Option<Pick>) -> Option<Pick> {
@@ -210,7 +217,7 @@ pub fn picker(ui: &mut egui::Ui, state: &mut PickerState, current: Option<Pick>)
                                     for c in items {
                                         let p = Pick::Cable(c);
                                         let label = c.name.strip_prefix(prefix.as_str()).unwrap_or(c.name);
-                                        let resp = ui.selectable_label(same(current, p), label).on_hover_text(hover(p));
+                                        let resp = item(ui, current, p, label);
                                         if resp.clicked() {
                                             result = Some(p);
                                         }
@@ -231,9 +238,7 @@ pub fn picker(ui: &mut egui::Ui, state: &mut PickerState, current: Option<Pick>)
                 .show(ui, |ui| {
                     for t in trafos {
                         let p = Pick::Trafo(t);
-                        let r = ui
-                            .selectable_label(same(current, p), t.name)
-                            .on_hover_text(hover(p));
+                        let r = item(ui, current, p, t.name);
                         if r.clicked() {
                             result = Some(p);
                         }
@@ -252,7 +257,7 @@ pub fn picker(ui: &mut egui::Ui, state: &mut PickerState, current: Option<Pick>)
                 .show(ui, |ui| {
                     for t in reactors {
                         let p = Pick::Reactor(t);
-                        if ui.selectable_label(same(current, p), t.name).on_hover_text(hover(p)).clicked() {
+                        if item(ui, current, p, t.name).clicked() {
                             result = Some(p);
                         }
                     }
@@ -271,7 +276,7 @@ pub fn picker(ui: &mut egui::Ui, state: &mut PickerState, current: Option<Pick>)
                     for t in switches {
                         let p = Pick::Switch(t);
                         let label = format!("{} · {}", t.params.kind.label(), t.name);
-                        if ui.selectable_label(same(current, p), label).on_hover_text(hover(p)).clicked() {
+                        if item(ui, current, p, label).clicked() {
                             result = Some(p);
                         }
                     }
@@ -387,7 +392,7 @@ fn grouped_section(
                             let prefix = format!("{se} ");
                             for r in items {
                                 let label = r.name.strip_prefix(prefix.as_str()).unwrap_or(r.name);
-                                if ui.selectable_label(same(current, r.pick), label).on_hover_text(hover(r.pick)).clicked() {
+                                if item(ui, current, r.pick, label).clicked() {
                                     *result = Some(r.pick);
                                 }
                             }

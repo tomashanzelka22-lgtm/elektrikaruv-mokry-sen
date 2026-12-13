@@ -643,7 +643,7 @@ pub struct PiPu {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ModelError {
-    #[error("větev '{0}' odkazuje na neexistující uzel")]
+    #[error("prvek '{0}' odkazuje na neexistující uzel")]
     BadBus(String),
     #[error("síť musí mít právě jeden bilanční uzel, má {0}")]
     SlackCount(usize),
@@ -666,6 +666,12 @@ impl Network {
         let n = self.buses.len();
         if let Some(m) = self.motory.iter().find(|m| m.bus >= n) {
             return Err(ModelError::BadBus(m.name.clone()));
+        }
+        if let Some(l) = self.loads.iter().find(|l| l.bus >= n) {
+            return Err(ModelError::BadBus(l.name.clone()));
+        }
+        if let Some(g) = self.gens.iter().find(|g| g.bus >= n) {
+            return Err(ModelError::BadBus(g.name.clone()));
         }
         for br in &self.branches {
             if br.from >= n || br.to >= n {
@@ -893,5 +899,16 @@ mod tests {
         assert_eq!(back.branches[0].znacka, Some(z.clone()));
         assert_eq!(back.loads.last().unwrap().znacka, Some(z.clone()));
         assert_eq!(back.gens.last().unwrap().znacka, Some(z));
+    }
+
+    #[test]
+    fn neexistujici_uzel_u_zateze_a_zdroje_neprojde() {
+        let ok = Network::from_ron(include_str!("../../../examples/ukazka.ron")).unwrap();
+        let mut net = ok.clone();
+        net.loads[0].bus = 999;
+        assert!(matches!(net.validate(), Err(ModelError::BadBus(_))));
+        let mut net = ok.clone();
+        net.gens.push(Gen { name: "g".into(), bus: 999, p_mw: 0.1, znacka: None, profil: Profil::Konstantni });
+        assert!(matches!(net.validate(), Err(ModelError::BadBus(_))));
     }
 }

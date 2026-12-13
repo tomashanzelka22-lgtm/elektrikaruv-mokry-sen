@@ -12,6 +12,7 @@ mod logic;
 mod multiline;
 mod selektivita_okno;
 mod simulace_okno;
+mod soubor;
 mod symbols;
 mod tools;
 mod view;
@@ -71,6 +72,10 @@ enum Act {
     Place(Tool, [f32; 2], Option<usize>),
     RemoveBus(usize),
     RemoveBranch(usize),
+    /// Puštění položky knihovny na plátno: (položka, poloha ve světě, přípojnice pod kurzorem).
+    Drop(Pick, [f32; 2], Option<usize>),
+    /// Ochrana z knihovny puštěná na větev.
+    Protect(usize, Protection),
 }
 
 struct App {
@@ -141,16 +146,34 @@ struct App {
     earth_sys: EarthingSystem,
     earth_params: EarthingParams,
     earth_changes: Vec<String>,
+    /// Soubor, ze kterého síť je (None = nová nebo nepovedené načtení).
+    soubor: Option<String>,
+    /// Síť v posledním uloženém/načteném stavu.
+    cisto: String,
+    ceka: Option<soubor::Akce>,
+    /// Uživatel potvrdil zavření bez uložení.
+    koncim: bool,
 }
 
 impl App {
     fn load(path: String) -> Self {
-        let (net, status) = match read_net(&path) {
-            Ok(n) => (n, format!("Načteno: {path}")),
-            Err(e) => (empty_net(), format!("Chyba: {e}")),
+        let (net, status, otevreny) = match read_net(&path) {
+            Ok(n) => (n, format!("Načteno: {path}"), Some(path.clone())),
+            Err(e) => (empty_net(), format!("Chyba: {e}"), None),
         };
+        let mut varovani = Vec::new();
+        if otevreny.is_none() {
+            varovani.push(status.clone());
+        }
+        if let Some(z) = soubor::upozorneni(&path) {
+            varovani.push(z);
+        }
         let podklad = podklad_ui::Stav::z_projektu(&net);
-        Self {
+        let mut app = Self {
+            soubor: otevreny,
+            cisto: net.to_ron(),
+            ceka: None,
+            koncim: false,
             path,
             net,
             podklad,
@@ -198,20 +221,28 @@ impl App {
             earth_sys: EarthingSystem::TnS,
             earth_params: EarthingParams::default(),
             earth_changes: Vec::new(),
-        }
+        };
+        app.varuj(varovani);
+        app
     }
 
     fn open(&mut self) {
         match read_net(&self.path) {
             Ok(n) => {
                 self.net = n;
+                self.soubor = Some(self.path.clone());
+                self.cisto = self.net.to_ron();
                 self.podklad = podklad_ui::Stav::z_projektu(&self.net);
                 self.history.clear();
                 self.selected = None;
                 self.invalidate();
                 self.status = format!("Načteno: {}", self.path);
+                self.varuj(soubor::upozorneni(&self.path).into_iter().collect());
             }
-            Err(e) => self.status = format!("Chyba: {e}"),
+            Err(e) => {
+                self.status = format!("Chyba: {e}");
+                self.varuj(vec![self.status.clone()]);
+            }
         }
     }
 
@@ -219,6 +250,8 @@ impl App {
         let n = Network::new_empty("Nová síť", 22.0);
         self.history.push(self.net.clone());
         self.net = n;
+        self.soubor = None;
+        self.cisto = self.net.to_ron();
         self.path = "nova_sit.ron".into();
         self.selected = None;
         self.invalidate();
@@ -257,7 +290,7 @@ impl App {
         }
         let mut open = true;
         let mut close = false;
-        egui::Window::new("⚠ Upozornění výpočtu")
+        egui::Window::new("⚠ Upozornění")
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
@@ -313,11 +346,92 @@ impl App {
         self.status = "Změněno, spočítej znovu.".into();
     }
 
+    /// Stavový řádek bývá za okrajem okna, důležité zprávy proto jdou do okna.
+    fn varuj(&mut self, zpravy: Vec<String>) {
+        if !zpravy.is_empty() {
+            self.show_lf_warnings = true;
+            self.lf_warnings = zpravy;
+        }
+    }
+
+    fn neulozeno(&self) -> bool {
+        self.net.to_ron() != self.cisto
+    }
+
     fn save(&mut self) {
-        self.status = match std::fs::write(&self.path, self.net.to_ron()) {
-            Ok(()) => format!("Uloženo: {}", self.path),
-            Err(e) => format!("Chyba uložení: {e}"),
-        };
+        if soubor::prepise_cizi(&self.path, self.soubor.as_deref()) {
+            self.ceka = Some(soubor::Akce::Prepsat);
+        } else {
+            self.save_to(self.path.clone());
+        }
+    }
+
+    fn save_to(&mut self, cesta: String) -> bool {
+        let ron = self.net.to_ron();
+        match soubor::zapis(&cesta, &ron) {
+            Ok(()) => {
+                self.status = format!("Uloženo: {cesta}");
+                self.cisto = ron;
+                self.soubor = Some(cesta);
+                true
+            }
+            Err(e) => {
+                self.status = format!("Chyba uložení: {e}");
+                self.varuj(vec![self.status.clone()]);
+                false
+            }
+        }
+    }
+
+    /// Provede akci hned, nebo se nejdřív zeptá na neuložené změny.
+    fn chci(&mut self, akce: soubor::Akce) {
+        if self.neulozeno() {
+            self.ceka = Some(akce);
+        } else {
+            self.proved(akce);
+        }
+    }
+
+    fn proved(&mut self, akce: soubor::Akce) {
+        match akce {
+            soubor::Akce::Novy => self.new_network(),
+            soubor::Akce::Otevrit => self.open(),
+            soubor::Akce::Prepsat => {
+                self.save_to(self.path.clone());
+            }
+            // zavírá se v potvrzeni(), kde je k dispozici egui context
+            soubor::Akce::Zavrit => {}
+        }
+    }
+
+    fn potvrzeni(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.koncim && self.neulozeno() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.ceka = Some(soubor::Akce::Zavrit);
+        }
+        let Some(akce) = self.ceka else { return };
+        match soubor::dialog(ctx, akce, &self.path, self.soubor.is_some()) {
+            soubor::Volba::Nic => return,
+            soubor::Volba::Zrusit => {
+                self.ceka = None;
+                return;
+            }
+            soubor::Volba::Ulozit => {
+                let Some(cesta) = self.soubor.clone() else { return };
+                if !self.save_to(cesta) {
+                    self.ceka = None;
+                    return;
+                }
+            }
+            soubor::Volba::Pokracovat => {}
+        }
+        self.ceka = None;
+        if akce == soubor::Akce::Zavrit {
+            self.koncim = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else {
+            self.proved(akce);
+        }
     }
 
     /// Zruší výběr, který po změně sítě už neexistuje.
@@ -597,14 +711,107 @@ impl App {
 
     /// Vloží prvek nástrojem `tool` na polohu `pos` (svět), případně připojený k přípojnici `on`.
     /// Chybějící přípojnice vzniknou automaticky; vše je jeden krok zpět.
+    /// Vybere položku knihovny (klik v seznamu i přetažení).
+    fn choose(&mut self, p: Pick) {
+        self.status = format!("Vybráno: {}", library_picker::describe(p));
+        match p {
+            Pick::Cable(c) => self.cable = Some(c),
+            Pick::Trafo(t) => self.trafo = Some(t),
+            Pick::Reactor(t) => {
+                self.reactor = Some(t);
+                self.vlastni_s = None;
+            }
+            Pick::Vlastni(t) => {
+                match t.chovani {
+                    Chovani::Seriovy => {
+                        self.vlastni_s = Some(t);
+                        self.tool = Tool::Reactor;
+                        self.status = format!("Vybráno: {} – tahem spoj dvě přípojnice", library_picker::describe(p));
+                    }
+                    Chovani::Zatez => {
+                        self.vlastni_z = Some(t);
+                        self.motor = None;
+                        self.tool = Tool::Load;
+                        self.status = format!("Vybráno: {} – klikni na přípojnici", library_picker::describe(p));
+                    }
+                    Chovani::Zdroj => {
+                        self.vlastni_z = Some(t);
+                        self.tool = Tool::Gen;
+                        self.status = format!("Vybráno: {} – klikni na přípojnici", library_picker::describe(p));
+                    }
+                }
+            }
+            Pick::Switch(t) => self.switch = Some(t),
+            Pick::Ochrana(t) => {
+                self.ochrana = Some(t);
+                self.status = format!("Vybráno: {} – použij v panelu větve", library_picker::describe(p));
+            }
+            Pick::Zdroj(t) => {
+                self.zdroj = Some(t);
+                self.vlastni_z = None;
+                self.tool = Tool::Gen;
+                self.status = format!("Vybráno: {} – klikni na přípojnici", library_picker::describe(p));
+            }
+            Pick::Motor(t) => {
+                self.motor = Some(t);
+                self.kompenzace = None;
+                self.vlastni_z = None;
+                self.tool = Tool::Load;
+                self.status = format!("Vybráno: {} – klikni na přípojnici", library_picker::describe(p));
+            }
+            Pick::Kompenzace(t) => {
+                self.kompenzace = Some(t);
+                self.motor = None;
+                self.vlastni_z = None;
+                self.tool = Tool::Load;
+                self.status = format!("Vybráno: {} – klikni na přípojnici", library_picker::describe(p));
+            }
+        }
+    }
+
+    /// Položka knihovny puštěná na plátno.
+    fn drop_pick(&mut self, p: Pick, pos: [f32; 2], on: Option<usize>) {
+        let tool = match p {
+            Pick::Cable(_) => Tool::Line,
+            Pick::Trafo(t) => {
+                if let Some(i) = on {
+                    let un = self.net.buses[i].v_nom_kv;
+                    if logic::trafo_for_bus(un, Some(t)).is_none_or(|(x, _)| x.name != t.name) {
+                        self.varuj(vec![format!("Trafo {} nepasuje na přípojnici {un} kV.", t.name)]);
+                        return;
+                    }
+                }
+                Tool::Trafo
+            }
+            Pick::Reactor(_) => Tool::Reactor,
+            Pick::Switch(_) => Tool::Switch,
+            Pick::Zdroj(_) => Tool::Gen,
+            Pick::Motor(_) | Pick::Kompenzace(_) => Tool::Load,
+            Pick::Vlastni(v) => match v.chovani {
+                Chovani::Seriovy => Tool::Reactor,
+                Chovani::Zatez => Tool::Load,
+                Chovani::Zdroj => Tool::Gen,
+            },
+            Pick::Ochrana(_) => {
+                self.varuj(vec!["Jistič nebo pojistku pusť na kolečko uprostřed vedení.".into()]);
+                return;
+            }
+        };
+        self.choose(p);
+        self.tool = tool;
+        self.act_place(tool, pos, on);
+    }
+
     fn act_place(&mut self, tool: Tool, pos: [f32; 2], on: Option<usize>) {
         const DY: f32 = 120.0;
         let un_new = self.new_un_kv;
         let below = |p: [f32; 2], dy: f32| view::snap_pos([p[0], p[1] + dy]);
         match tool {
             Tool::Bus => self.act_add_bus(pos),
-            Tool::Line => {
-                let (kind, base, note) = self.branch_spec(None);
+            Tool::Line | Tool::Reactor | Tool::Switch => {
+                let un = on.map_or(un_new, |i| self.net.buses[i].v_nom_kv);
+                let (kind, base, note) = if tool == Tool::Line { self.branch_spec(None) } else { self.special_spec(tool, un) };
+                let znacka = if tool == Tool::Reactor { self.vlastni_s.and_then(|v| v.znacka.clone()) } else { None };
                 let name = tools::unique_name(&base, |n| self.net.branches.iter().any(|b| b.name == n));
                 let res = self.edit(|n| {
                     let (a, start) = match on {
@@ -617,11 +824,13 @@ impl App {
                     let un = n.buses[a].v_nom_kv;
                     let nm = n.unique_bus_name("U");
                     let b = n.add_bus(nm, un, below(start, DY));
-                    add_branch_ported(n, name, a, b, kind, Port::Right, Port::Right).map(|_| b)
+                    let k = add_branch_ported(n, name, a, b, kind, Port::Right, Port::Right)?;
+                    n.branches[k].znacka = znacka;
+                    Ok(b)
                 });
                 if let Some(b) = res {
                     self.selected = Some(Sel::Bus(b));
-                    self.status = format!("Přidáno vedení{note}");
+                    self.status = format!("Přidána větev{note}");
                 }
             }
             Tool::Trafo => {
@@ -674,7 +883,7 @@ impl App {
                 };
                 self.add_on_bus(tool, bus, true);
             }
-            Tool::Select | Tool::Delete | Tool::Reactor | Tool::Switch => {}
+            Tool::Select | Tool::Delete => {}
         }
     }
 
@@ -944,6 +1153,12 @@ impl App {
             Act::Place(t, p, on) => self.act_place(t, p, on),
             Act::RemoveBus(i) => self.act_remove_bus(i),
             Act::RemoveBranch(k) => self.act_remove_branch(k),
+            Act::Drop(p, pos, on) => self.drop_pick(p, pos, on),
+            Act::Protect(k, pr) => {
+                if self.edit(|n| Ok::<_, EditError>(n.branches[k].protection = Some(pr))).is_some() {
+                    self.selected = Some(Sel::Branch(k));
+                }
+            }
         }
         self.fix_selection();
     }
@@ -1038,8 +1253,18 @@ const CONNS: [LoadConn; 8] = [
 ];
 
 impl eframe::App for App {
+    // Cmd+Q na macOS obchází close_requested, proto se práce odloží do zálohy.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if !self.koncim && self.neulozeno() {
+            let _ = soubor::zapis(&soubor::zaloha(&self.path), &self.net.to_ron());
+        }
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.handle_keys(ctx);
+        self.potvrzeni(ctx);
+        if self.ceka.is_none() {
+            self.handle_keys(ctx);
+        }
         if !ctx.input(|i| i.pointer.any_down()) && !ctx.wants_keyboard_input() {
             self.edit_open = false;
         }
@@ -1068,10 +1293,10 @@ impl eframe::App for App {
                 ui.label("Soubor:");
                 ui.add(egui::TextEdit::singleline(&mut self.path).desired_width(240.0));
                 if ui.button("Nový").clicked() {
-                    self.new_network();
+                    self.chci(soubor::Akce::Novy);
                 }
                 if ui.button("Otevřít").clicked() {
-                    self.open();
+                    self.chci(soubor::Akce::Otevrit);
                 }
                 if ui.button("Uložit").clicked() {
                     self.save();
@@ -1293,60 +1518,7 @@ impl App {
         };
         egui::ScrollArea::vertical().show(ui, |ui| {
             if let Some(p) = library_picker::picker(ui, &mut self.picker, current) {
-                self.status = format!("Vybráno: {}", library_picker::describe(p));
-                match p {
-                    Pick::Cable(c) => self.cable = Some(c),
-                    Pick::Trafo(t) => self.trafo = Some(t),
-                    Pick::Reactor(t) => {
-                        self.reactor = Some(t);
-                        self.vlastni_s = None;
-                    }
-                    Pick::Vlastni(t) => {
-                        match t.chovani {
-                            Chovani::Seriovy => {
-                                self.vlastni_s = Some(t);
-                                self.tool = Tool::Reactor;
-                                self.status = format!("Vybráno: {} – tahem spoj dvě přípojnice", library_picker::describe(p));
-                            }
-                            Chovani::Zatez => {
-                                self.vlastni_z = Some(t);
-                                self.motor = None;
-                                self.tool = Tool::Load;
-                                self.status = format!("Vybráno: {} – klikni na přípojnici", library_picker::describe(p));
-                            }
-                            Chovani::Zdroj => {
-                                self.vlastni_z = Some(t);
-                                self.tool = Tool::Gen;
-                                self.status = format!("Vybráno: {} – klikni na přípojnici", library_picker::describe(p));
-                            }
-                        }
-                    }
-                    Pick::Switch(t) => self.switch = Some(t),
-                    Pick::Ochrana(t) => {
-                        self.ochrana = Some(t);
-                        self.status = format!("Vybráno: {} – použij v panelu větve", library_picker::describe(p));
-                    }
-                    Pick::Zdroj(t) => {
-                        self.zdroj = Some(t);
-                        self.vlastni_z = None;
-                        self.tool = Tool::Gen;
-                        self.status = format!("Vybráno: {} – klikni na přípojnici", library_picker::describe(p));
-                    }
-                    Pick::Motor(t) => {
-                        self.motor = Some(t);
-                        self.kompenzace = None;
-                        self.vlastni_z = None;
-                        self.tool = Tool::Load;
-                        self.status = format!("Vybráno: {} – klikni na přípojnici", library_picker::describe(p));
-                    }
-                    Pick::Kompenzace(t) => {
-                        self.kompenzace = Some(t);
-                        self.motor = None;
-                        self.vlastni_z = None;
-                        self.tool = Tool::Load;
-                        self.status = format!("Vybráno: {} – klikni na přípojnici", library_picker::describe(p));
-                    }
-                }
+                self.choose(p);
             }
         });
     }
@@ -2213,6 +2385,12 @@ impl App {
                 }
             }
             let hit = ui.interact(Rect::from_center_size(mid, Vec2::splat(22.0)), ui.id().with(("br", k)), Sense::click());
+            if matches!(hit.dnd_hover_payload::<Pick>().as_deref(), Some(Pick::Ochrana(_))) {
+                painter.circle_stroke(mid, 11.0, Stroke::new(2.0_f32, GREEN));
+                if let Some(Pick::Ochrana(o)) = hit.dnd_release_payload::<Pick>().as_deref() {
+                    act = Some(Act::Protect(k, o.protection));
+                }
+            }
             if hit.clicked() {
                 if self.tool == Tool::Delete {
                     act = Some(Act::RemoveBranch(k));
@@ -2532,7 +2710,8 @@ impl App {
                 let what = if on.is_some() { "připojit k přípojnici" } else { "vložit sem" };
                 painter.text(p + Vec2::new(14.0, 14.0), Align2::LEFT_TOP, format!("{} – {what}", t.label()), small.clone(), text_col);
             }
-            if let Some(t) = resp.dnd_release_payload::<Tool>() {
+            // pozor: release_payload zahodí i náklad jiného typu, proto nejdřív kontrola typu
+            if let Some(t) = resp.dnd_hover_payload::<Tool>().and_then(|_| resp.dnd_release_payload::<Tool>()) {
                 let on = target_at(p);
                 let pos = match on {
                     Some(j) => self.net.buses[j].pos,
@@ -2540,6 +2719,24 @@ impl App {
                 };
                 self.tool = *t;
                 act = Some(Act::Place(*t, pos, on));
+            }
+        }
+
+        // přetažení položky knihovny na plátno
+        if let Some(p) = pointer.filter(|p| canvas_rect.contains(*p)) {
+            if let Some(pick) = resp.dnd_hover_payload::<Pick>() {
+                if let Some(j) = target_at(p) {
+                    painter.rect_stroke(bus_rects[j].expand(4.0), 3.0_f32, Stroke::new(2.0_f32, GREEN), egui::StrokeKind::Outside);
+                }
+                painter.text(p + Vec2::new(14.0, 14.0), Align2::LEFT_TOP, library_picker::describe(*pick), small.clone(), text_col);
+            }
+            if let Some(pick) = resp.dnd_release_payload::<Pick>() {
+                let on = target_at(p);
+                let pos = match on {
+                    Some(j) => self.net.buses[j].pos,
+                    None => view::snap_pos(view::screen_to_world(p, origin, zoom)),
+                };
+                act = Some(Act::Drop(*pick, pos, on));
             }
         }
 
