@@ -1,5 +1,7 @@
 # Elektrikářův mokrý sen
 
+*English:* Open-source electrical grid editor and simulator in Rust: three-phase load flow (L1/L2/L3/N/PE), IEC 60909 short-circuits and protection checks for TN/TT/IT systems. Status: prototype. Licensed under MIT. The docs below are in Czech.
+
 Editor a simulace elektrických sítí v Rustu. Od zásuvky v dílně po vedení 400 kV na stovky km.
 
 Stav: **prototyp**.
